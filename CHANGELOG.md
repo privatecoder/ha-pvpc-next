@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (2.4.0)
+## 2.4.0
 
 - Add the optional response action `pvpc_next.get_residual_forecast` for mainland D+1 demand, wind and photovoltaic output for today and tomorrow. It reuses the configured private ESIOS access on demand. Only complete Madrid days appear in `days`, as 24 hourly means in MW. Missing access, missing data and clock changes can leave this collection empty. No effect on price polling.
 - Redact the configured credential from authentication failure messages.
@@ -8,7 +8,7 @@
 - Preserve config entry IDs, options and manual sensor disables. Detect migration conflicts before renaming entities.
 - Validate replacement tokens and support credential rotation from options without showing saved credentials.
 - Share requested price series, respect disabled entities and refresh daily statistics and countdowns at clock changes.
-- Update the bundled libraries for local-day price coverage, safe calendar fallback, response limits and retry handling.
+- Bundle `aiopvpc` 5.1.1 and `spanish-pvpc-holidays` 1.1.1 for local-day price coverage, safe calendar fallback, response limits and retry handling.
 - Supply English translations alongside Catalan, German and Spanish. Correct P3 labels, retry forms and option errors.
 
 ## 2.3.0
