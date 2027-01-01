@@ -858,12 +858,17 @@ _PRICE_SENSOR_ATTRIBUTES_MAP = {
 FORECAST_SENSOR_TYPES = tuple(
     SensorEntityDescription(
         key=key,
-        translation_key=key,
+        name=name,
         entity_registry_enabled_default=False,
         device_class=SensorDeviceClass.POWER,
         native_unit_of_measurement=UnitOfPower.MEGA_WATT,
     )
-    for key in ("forecast_demand", "forecast_wind", "forecast_solar", "forecast_residual_load")
+    for key, name in (
+        ("forecast_demand", "Mainland Demand Forecast"),
+        ("forecast_wind", "Mainland Wind Forecast"),
+        ("forecast_solar", "Mainland Solar Forecast"),
+        ("forecast_residual_load", "Mainland Residual Load Forecast"),
+    )
 )
 
 

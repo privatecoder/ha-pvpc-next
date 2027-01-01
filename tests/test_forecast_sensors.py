@@ -116,6 +116,41 @@ async def test_default_no_forecast_requests(hass, freezer, feed, private):
     assert not feed.calls
 
 
+async def test_english_forecast_names_preserve_existing_registry_entries(hass, feed):
+    """Upgrade localized 2.5.0 entries without changing IDs or user overrides."""
+    hass.config.language = "de"
+    entry = create_entry(hass)
+    registry = er.async_get(hass)
+    old = registry.async_get_or_create(
+        "sensor",
+        DOMAIN,
+        f"{entry.unique_id}_forecast_demand",
+        config_entry=entry,
+        suggested_object_id="strombedarfsprognose_festland",
+        translation_key="forecast_demand",
+        original_name="Strombedarfsprognose Festland",
+    )
+    registry.async_update_entity(old.entity_id, name="Custom demand")
+    await setup(hass, entry)
+    for key, name in zip(
+        KEYS,
+        (
+            "Mainland Demand Forecast",
+            "Mainland Wind Forecast",
+            "Mainland Solar Forecast",
+            "Mainland Residual Load Forecast",
+        ),
+        strict=True,
+    ):
+        item = registry.async_get(entity_id(hass, key))
+        assert item.original_name == name
+        assert item.translation_key is None
+    upgraded = registry.async_get(old.entity_id)
+    assert upgraded.unique_id == old.unique_id
+    assert upgraded.name == "Custom demand"
+    assert not upgraded.disabled
+
+
 async def test_current_hour_and_action_use_one_cache(hass, freezer, feed):
     entry = create_entry(hass, KEYS)
     await setup(hass, entry)

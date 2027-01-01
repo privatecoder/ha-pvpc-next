@@ -110,12 +110,15 @@ filter by the PVPC Next integration and include disabled entities. Select a
 forecast sensor, open its settings and enable it. Home Assistant assigns the
 entity ID. Enable just the values you need on one tariff.
 
+Since 2.5.1 the default sensor names are in English across all languages.
+Upgrading from 2.5.0 preserves existing entity IDs and custom names.
+
 | Sensor | Current forecast hour (MW) |
 | --- | --- |
-| Mainland demand forecast | Total electricity demand |
-| Mainland wind forecast | Wind generation |
-| Mainland solar forecast | Photovoltaic generation |
-| Mainland residual load forecast | Demand minus wind and solar, which can be negative |
+| Mainland Demand Forecast | Total electricity demand |
+| Mainland Wind Forecast | Wind generation |
+| Mainland Solar Forecast | Photovoltaic generation |
+| Mainland Residual Load Forecast | Demand minus wind and solar, which can be negative |
 
 These are day-ahead forecasts for mainland Spain, including when the configured
 tariff covers another region. They represent average power for the current

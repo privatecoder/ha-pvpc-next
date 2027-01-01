@@ -90,18 +90,6 @@
   },
   "entity": {
     "sensor": {
-      "forecast_demand": {
-        "name": "Strombedarfsprognose Festland"
-      },
-      "forecast_wind": {
-        "name": "Windstromprognose Festland"
-      },
-      "forecast_solar": {
-        "name": "Photovoltaikprognose Festland"
-      },
-      "forecast_residual_load": {
-        "name": "Residuallastprognose Festland"
-      },
       "price_level": {
         "state": {
           "very_cheap": "Sehr günstig",

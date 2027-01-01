@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.5.1
+
+- Use English default names for all four mainland forecast sensors to match the other sensors. Existing entity IDs, custom names and enablement settings are preserved.
+- Keep translations for the forecast action, configuration and price levels.
+
 ## 2.5.0
 
 - Add four individually enabled mainland forecast sensors for private entries. Demand, wind, photovoltaic generation and residual load show the current Madrid hour in MW. All four are disabled by default.

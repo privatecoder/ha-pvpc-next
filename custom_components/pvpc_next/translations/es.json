@@ -90,18 +90,6 @@
   },
   "entity": {
     "sensor": {
-      "forecast_demand": {
-        "name": "Previsión de demanda peninsular"
-      },
-      "forecast_wind": {
-        "name": "Previsión de generación eólica peninsular"
-      },
-      "forecast_solar": {
-        "name": "Previsión de generación fotovoltaica peninsular"
-      },
-      "forecast_residual_load": {
-        "name": "Previsión de demanda residual peninsular"
-      },
       "price_level": {
         "state": {
           "very_cheap": "Muy barato",
