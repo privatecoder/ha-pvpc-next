@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (2.5.0)
+## 2.5.0
 
 - Add four individually enabled mainland forecast sensors for private entries. Demand, wind, photovoltaic generation and residual load show the current Madrid hour in MW. All four are disabled by default.
 - Share the existing forecast cache, access selection and retry limits across tariffs and the schema 1 action. Enabled sensors use cached hours and fetch only when today's regular day is missing. Incomplete and clock-change days are unavailable.
