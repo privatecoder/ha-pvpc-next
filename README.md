@@ -20,6 +20,7 @@ Official PVPC prices: https://www.esios.ree.es/en/pvpc
 ## Features
 
 - Hourly PVPC prices for Spain.
+- Optional on-demand mainland demand, wind and photovoltaic forecasts for energy management.
 - Sensors for current price and detailed price attributes.
 - Current Price Level, Next Best Level, and Next Price Level sensors.
 - Next Best Price, Next Best In, Next Price, and Next Price In sensors.
@@ -44,12 +45,13 @@ Official PVPC prices: https://www.esios.ree.es/en/pvpc
 
 ## Configuration & behavior
 
+- Indexed mode changes Current Price. The separate level, average, min/max, next-price, best-price and count sensors continue to describe PVPC.
 - Price levels are relative to each day's price range (very cheap to very expensive).
 - Better Price Target thresholds use `price_ratio` buckets: neutral <= 0.60, cheap <= 0.40, very cheap <= 0.20 (ratios are relative to each day's min/max range).
 - Better Price Target options: neutral, cheap, very cheap (default: very cheap). Next Best Price, Next Best In, and Next Best Level point to the next hour that meets the target or better, and fall back to the lowest available future price if none match.
 - Price periods (P1/P2/P3) and power periods (P1/P3) follow different rules; see the Endesa overview [here](https://www.endesa.com/es/blog/blog-de-endesa/horarios-luz-valle-punta-llano) and EnergiaXXI notes [here](https://www.energiaxxi.com/es/facturas/cambios-factura-luz).
-- Price periods for "2.0TD Península / Baleares / Canarias": weekdays P1 10:00-14:00 and 18:00-22:00; P2 08:00-10:00, 14:00-18:00, 22:00-00:00; P3 00:00-08:00; weekends and national holidays are P3 all day.
-- Price periods for "2.0TD Ceuta / Melilla": weekdays P1 11:00-15:00 and 19:00-23:00; P2 08:00-11:00, 15:00-19:00, 23:00-00:00; P3 00:00-08:00; weekends and national holidays are P3 all day.
+- Price periods for "2.0TD Península / Baleares / Canarias": weekdays P1 10:00-14:00 and 18:00-22:00; P2 08:00-10:00, 14:00-18:00, 22:00-00:00; P3 00:00-08:00; weekends and eligible national holidays are P3 all day.
+- Price periods for "2.0TD Ceuta / Melilla": weekdays P1 11:00-15:00 and 19:00-23:00; P2 08:00-11:00, 15:00-19:00, 23:00-00:00; P3 00:00-08:00; weekends and eligible national holidays are P3 all day.
 - Power periods (both regions): weekdays P1 08:00-00:00 and P3 00:00-08:00; weekends and national holidays are P3 all day (no P2 for power).
 - Tariff selection controls the geographic zone (Península/Baleares/Canarias vs Ceuta/Melilla).
 - Contracted power (P1 and P3) is used to compute the Available Power sensor (in W).
@@ -57,14 +59,15 @@ Official PVPC prices: https://www.esios.ree.es/en/pvpc
 - Change Current Price mode via **Settings -> Devices & Integrations -> PVPC Next -> Configure** (`indexed` is available only with private API enabled and API token configured).
 - In `indexed` mode the Current Price is computed as `PVPC − market adjustment` (ESIOS indicator `2108`); there is no separate adjustment sensor. The optional Reference Price sensor then shows the `Current PVPC` value (and, in `pvpc` mode, the `Current Indexed Price`).
 - Toggle the optional **Show Reference Price** setting in **Configure** to expose the mode-dependent reference sensor.
-- Update frequency for Next Price In, Next Best In, Next Period In, and Next Power Period In can be set to disabled/hourly/every minute (default: every minute) in **Configure**; disabled will turn the entity off in the registry.
+- Choose disabled, hourly or every minute (default) for Next Price In, Next Best In, Next Period In and Next Power Period In. Countdowns use elapsed time across clock changes and round up to the selected precision. Enabling updates preserves manual registry disables.
 - Holiday source can be set in **Configure**:
-  - `csv` (default in aiopvpc `PVPCData` and CLI).
+  - `csv` (default) uses the current national calendar and falls back to the offline calendar during outages and for next-year lookups.
   - `python-holidays` (uses the Holidays python library).
-- If no target is found, Next Best sensors show Unknown; if price data is missing, they show Unavailable.
-- Prices are refreshed roughly every 30 minutes; the next day's prices are published by ESIOS around 20:15 (Europe/Madrid) and fetched from ~20:20.
+- Without a future candidate, Next Best sensors show Unknown. Missing current prices make dependent sensors Unavailable.
+- The coordinator checks prices every 30 minutes and reuses complete local days. The first scheduled check from 20:20 Madrid time requests tomorrow's prices if available.
+- Use **Configure → Replace API token** to rotate an existing token. Disabling private access stops private requests. Re-enabling may require the token again.
 - The old "PVPC" sensor is now "Current Price" and keeps the remaining attributes that are not exposed as separate sensors.
-- Private API usage is optional and disabled by default; it requires an ESIOS API token and can be enabled in **Configure** (enables Injection Price, optional Reference Price, MAG tax and OMIE Price sensors).
+- Private access is optional and disabled by default. Enable it in **Configure** with an ESIOS API token to use Injection Price, optional Reference Price, MAG tax, OMIE Price and the on-demand forecast action.
 - Recorder exclusions are configured in `configuration.yaml` (not from the integration), for example:
 
 ```yaml
@@ -95,8 +98,48 @@ recorder:
     - `1739` (Injection)
     - `1900` (MAG tax)
     - `10211` (OMIE Price)
-    - `2108` (Market Adjustment — fetched only in Indexed mode to compute the indexed price; no dedicated sensor)
-  - The API token is sent via headers (`x-api-key` and `Authorization`).
+    - `2108` (Market Adjustment for an indexed Current Price or a visible indexed Reference Price)
+  - Price requests use the `x-api-key` and `Authorization` headers. The forecast action uses `x-api-key`.
+
+## Mainland forecast action
+
+Call `pvpc_next.get_residual_forecast` without parameters and capture the response.
+It reuses a loaded entry with private access enabled, preferring the mainland
+tariff and breaking ties by entry ID. It creates no sensors or scheduled polls.
+
+```yaml
+- action: pvpc_next.get_residual_forecast
+  response_variable: forecast
+```
+
+Schema 1 always includes `schema: 1`, `timezone: Europe/Madrid`, `unit: MW`
+and a `days` mapping keyed by Madrid date (`YYYY-MM-DD`). Each available day
+contains all three mainland series (region 8741).
+
+| Key | ESIOS indicator | Meaning |
+| --- | --- | --- |
+| `demand_mw` | 1775 | Day-ahead demand |
+| `wind_mw` | 1777 | Day-ahead wind output |
+| `solar_mw` | 1779 | Day-ahead photovoltaic output |
+
+Each list has 24 hourly mean values, from 00:00 through 23:00. An hourly
+energy value in MWh is numerically equal to the mean MW over that hour.
+Subtract wind and solar from demand at the same index to obtain residual load.
+
+Today and tomorrow can appear independently. A missing day is unknown, never
+zero. Days with clock changes, incomplete series or invalid readings are
+omitted. Without an eligible entry the action returns empty `days`.
+Optional `checks` maps indicator IDs as strings to diagnostic fields such as
+`verdict`, `status`, `row_count`, `step_minutes`, `geo_ids` and `unit`.
+Checks describe the latest attempt, which may have failed while valid data
+from an earlier request remains cached.
+
+Concurrent callers share the fetch. Complete days are cached in memory.
+After midnight a valid next-day forecast becomes today's forecast. Missing
+data can be retried on demand after five minutes. HTTP 401/403 clears
+cached values and pauses that credential for an hour. HTTP 429 honors
+`Retry-After` within five minutes to 30 days. Changing access invalidates
+the data cache. The action returns neither credentials nor raw errors.
 
 ---
 
@@ -123,6 +166,22 @@ recorder:
 6. Add the integration via **Settings -> Devices & Integrations**.
 
 ---
+
+## Development
+
+Use a fresh Python 3.14 virtual environment from this repository. The following
+combination runs the offline tests against Home Assistant Core 2026.10.4.
+
+```bash
+python -m pip install pytest-homeassistant-custom-component==0.13.375 habluetooth==7.1.2 'holidays>=0.89'
+python -m pytest --disable-socket --allow-unix-socket tests
+```
+
+The Bluetooth pin matches that Core version's test fixtures. To compare the
+bundled modules with adjacent `aiopvpc` and `spanish-pvpc-holidays` checkouts,
+run `python script/check_vendor.py`. The check excludes CLI modules and
+normalizes the embedded client's relative imports. Neither checkout is
+required for installation through HACS.
 
 ## License
 

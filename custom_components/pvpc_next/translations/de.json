@@ -128,5 +128,11 @@
         "indexed": "Indexiert"
       }
     }
+  },
+  "services": {
+    "get_residual_forecast": {
+      "name": "Bedarf, Wind und Photovoltaik für das Festland abrufen",
+      "description": "Liefert verfügbare Vortagsprognosen für heute und morgen in Madrider Ortszeit. Erfordert eine aktive private API-Verbindung. Nur vollständige Tage mit 24 Stundenmitteln in MW werden ausgegeben."
+    }
   }
 }

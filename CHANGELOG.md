@@ -1,8 +1,24 @@
 # Changelog
 
-## Unreleased
+## Unreleased (2.4.0)
 
-- No unreleased changes yet.
+- Add the optional response action `pvpc_next.get_residual_forecast` for mainland D+1 demand, wind and photovoltaic output for today and tomorrow. It reuses the configured private ESIOS access on demand. Only complete Madrid days appear in `days`, as 24 hourly means in MW. Missing access, missing data and clock changes can leave this collection empty. No effect on price polling.
+- Redact the configured credential from authentication failure messages.
+- Preserve schema 1 and optional `checks`. Retain valid days across midnight, isolate malformed readings and honor provider backoff across entry reloads.
+- Preserve config entry IDs, options and manual sensor disables. Detect migration conflicts before renaming entities.
+- Validate replacement tokens and support credential rotation from options without showing saved credentials.
+- Share requested price series, respect disabled entities and refresh daily statistics and countdowns at clock changes.
+- Update the bundled libraries for local-day price coverage, safe calendar fallback, response limits and retry handling.
+- Supply English translations alongside Catalan, German and Spanish. Correct P3 labels, retry forms and option errors.
+
+## 2.3.0
+
+- Include HACS metadata for version-pinned installs.
+- Handle ZIP-wrapped and malformed public responses, distinguish temporary token verification errors and clear stale indexed prices.
+
+## 2.2.2
+
+- Check for next-day prices from 20:20 Madrid time.
 
 ## 2.2.1
 
@@ -36,7 +52,7 @@
 - Persist `holiday_source` in config entries/options and pass it to `PVPCData(...)`.
 - Migrate existing entries to schema v7 with explicit default `csv` (matching aiopvpc `PVPCData` default).
 - Bump `aiopvpc` to `4.3.5` and adopt `spanish-pvpc-holidays` handling.
-- Update holiday fetching strategy: refresh yearly and keep cached values across restarts.
+- Refresh holiday calendars yearly and cache them in memory for the running process.
 - Improve debug logging and remove warmup handling in favor of `aiopvpc`.
 - Enable dependency debug logs for `aiopvpc` and `pvpc_holidays` when PVPC Next debug logging is enabled.
 - Add explicit API fetch debug logs (source, fetched indicator set, series windows, and stats).

@@ -6,10 +6,12 @@ from homeassistant.const import CONF_API_TOKEN, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers import config_validation as cv, entity_registry as er
+from homeassistant.helpers.typing import ConfigType
 
 from .aiopvpc.const import TARIFF_ALIASES, normalize_tariff
 from .coordinator import ElecPricesDataUpdateCoordinator, PVPCConfigEntry
 from .helpers import get_enabled_sensor_keys
+from .services import async_setup_services
 from .const import (
     ATTR_ENABLE_PRIVATE_API,
     ATTR_HOLIDAY_SOURCE,
@@ -42,6 +44,12 @@ _DEPENDENCY_LOGGERS: tuple[str, ...] = (
 
 PLATFORMS: list[Platform] = [Platform.SENSOR]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Register optional response actions before config entries are loaded."""
+    async_setup_services(hass)
+    return True
 
 
 def _sync_dependency_log_levels() -> None:

@@ -128,5 +128,11 @@
         "indexed": "Indexado"
       }
     }
+  },
+  "services": {
+    "get_residual_forecast": {
+      "name": "Obtener previsiones peninsulares de demanda, viento y fotovoltaica",
+      "description": "Devuelve las previsiones diarias D+1 disponibles para hoy y mañana en horario de Madrid. Requiere una conexión activa a la API privada. Solo se incluyen días completos con 24 medias horarias en MW."
+    }
   }
 }

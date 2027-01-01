@@ -128,5 +128,11 @@
         "indexed": "Indexed"
       }
     }
+  },
+  "services": {
+    "get_residual_forecast": {
+      "name": "Get mainland demand, wind and solar forecasts",
+      "description": "Returns available day-ahead forecasts for today and tomorrow in Madrid time. Requires an enabled private API connection. Only complete days with 24 hourly means in MW are returned."
+    }
   }
 }
