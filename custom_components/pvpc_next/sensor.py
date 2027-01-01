@@ -59,6 +59,7 @@ from .const import (
 )
 from .coordinator import ElecPricesDataUpdateCoordinator, PVPCConfigEntry
 from .helpers import make_sensor_unique_id
+from .services import forecast_hub
 
 _LOGGER = logging.getLogger(__name__)
 PARALLEL_UPDATES = 1
@@ -854,8 +855,20 @@ _PRICE_SENSOR_ATTRIBUTES_MAP = {
 }
 
 
+FORECAST_SENSOR_TYPES = tuple(
+    SensorEntityDescription(
+        key=key,
+        translation_key=key,
+        entity_registry_enabled_default=False,
+        device_class=SensorDeviceClass.POWER,
+        native_unit_of_measurement=UnitOfPower.MEGA_WATT,
+    )
+    for key in ("forecast_demand", "forecast_wind", "forecast_solar", "forecast_residual_load")
+)
+
+
 async def async_setup_entry(
-    _hass: HomeAssistant,
+    hass: HomeAssistant,
     entry: PVPCConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
@@ -885,6 +898,12 @@ async def async_setup_entry(
             sensor_desc = _apply_update_frequency(sensor_desc, update_value)
         sensors.append(PVPCAttributeSensor(coordinator, sensor_desc, unique_id))
     if enable_private_api and coordinator.api.using_private_api:
+        hub = forecast_hub(hass)
+        entry.async_on_unload(entry.async_on_state_change(hub.entry_changed))
+        sensors.extend(
+            MainlandForecastSensor(entry, description, entry_unique_id)
+            for description in FORECAST_SENSOR_TYPES
+        )
         sensors.extend(
             PVPCAttributeSensor(coordinator, sensor_desc, unique_id)
             for sensor_desc in PRIVATE_API_ATTRIBUTE_SENSOR_TYPES
@@ -902,6 +921,34 @@ async def async_setup_entry(
             for sensor_desc in extra_sensors
         )
     async_add_entities(sensors)
+
+
+class MainlandForecastSensor(SensorEntity):
+    """Current Madrid hour from a complete mainland forecast day."""
+
+    _attr_has_entity_name = True
+    _attr_should_poll = False
+    _attr_available = False
+
+    def __init__(
+        self, entry: PVPCConfigEntry, description: SensorEntityDescription, unique_id: str
+    ) -> None:
+        self._entry = entry
+        self.entity_description = description
+        self._attr_unique_id = f"{unique_id}_{description.key}"
+        self._attr_attribution = entry.runtime_data.api.attribution
+        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)})
+
+    async def async_added_to_hass(self) -> None:
+        """Only subscribe when enabled in the entity registry."""
+        await super().async_added_to_hass()
+        self.async_on_remove(forecast_hub(self.hass).subscribe(self._entry, self._update))
+
+    @callback
+    def _update(self, values: dict[str, float]) -> None:
+        self._attr_native_value = values.get(self.entity_description.key)
+        self._attr_available = self._attr_native_value is not None
+        self.async_write_ha_state()
 
 
 class ElecPriceSensor(CoordinatorEntity[ElecPricesDataUpdateCoordinator], SensorEntity):

@@ -20,7 +20,7 @@ Official PVPC prices: https://www.esios.ree.es/en/pvpc
 ## Features
 
 - Hourly PVPC prices for Spain.
-- Optional on-demand mainland demand, wind and photovoltaic forecasts for energy management.
+- Mainland demand, wind and photovoltaic forecasts on demand. Four optional sensors show the current forecast hour, including residual load.
 - Sensors for current price and detailed price attributes.
 - Current Price Level, Next Best Level, and Next Price Level sensors.
 - Next Best Price, Next Best In, Next Price, and Next Price In sensors.
@@ -40,6 +40,7 @@ Official PVPC prices: https://www.esios.ree.es/en/pvpc
 - Price sensors: Current Price; private API adds Injection Price, optional mode-dependent Reference Price (`Current Indexed Price` or `Current PVPC`), MAG tax, and OMIE Price (MAG tax and OMIE Price are disabled by default).
 - Attribute sensors: Tariff, Current Period, Current Power Period, Next Power Period, Next Power Period In, Next Period, Next Period In, Available Power, Min Price, Max Price, Avg. Price Today, Next Best Price, Next Price, Next Price In, Next Best In, Better Prices Ahead, Current Price Level, Next Price Level, Next Best Level.
 - Diagnostic sensors: PVPC Data ID, API Source, Price Mode; private API adds Injection Price Data ID, MAG Tax Data ID, and OMIE Price Data ID (MAG/OMIE data IDs are disabled by default).
+- [Mainland forecast sensors](#mainland-forecast-sensors) for private entries, disabled by default.
 
 ---
 
@@ -67,7 +68,7 @@ Official PVPC prices: https://www.esios.ree.es/en/pvpc
 - The coordinator checks prices every 30 minutes and reuses complete local days. The first scheduled check from 20:20 Madrid time requests tomorrow's prices if available.
 - Use **Configure → Replace API token** to rotate an existing token. Disabling private access stops private requests. Re-enabling may require the token again.
 - The old "PVPC" sensor is now "Current Price" and keeps the remaining attributes that are not exposed as separate sensors.
-- Private access is optional and disabled by default. Enable it in **Configure** with an ESIOS API token to use Injection Price, optional Reference Price, MAG tax, OMIE Price and the on-demand forecast action.
+- Private access is optional and disabled by default. Enable it in **Configure** with an ESIOS API token to use Injection Price, optional Reference Price, MAG tax, OMIE Price, the forecast action and optional forecast sensors.
 - Recorder exclusions are configured in `configuration.yaml` (not from the integration), for example:
 
 ```yaml
@@ -99,13 +100,51 @@ recorder:
     - `1900` (MAG tax)
     - `10211` (OMIE Price)
     - `2108` (Market Adjustment for an indexed Current Price or a visible indexed Reference Price)
-  - Price requests use the `x-api-key` and `Authorization` headers. The forecast action uses `x-api-key`.
+  - Price requests use the `x-api-key` and `Authorization` headers. Forecast requests use `x-api-key`.
+
+## Mainland forecast sensors
+
+Starting with 2.5.0, each private tariff entry offers four sensors, all disabled
+by default. To enable one, open **Settings → Devices & services → Entities**,
+filter by the PVPC Next integration and include disabled entities. Select a
+forecast sensor, open its settings and enable it. Home Assistant assigns the
+entity ID. Enable just the values you need on one tariff.
+
+| Sensor | Current forecast hour (MW) |
+| --- | --- |
+| Mainland demand forecast | Total electricity demand |
+| Mainland wind forecast | Wind generation |
+| Mainland solar forecast | Photovoltaic generation |
+| Mainland residual load forecast | Demand minus wind and solar, which can be negative |
+
+These are day-ahead forecasts for mainland Spain, including when the configured
+tariff covers another region. They represent average power for the current
+hour in **Europe/Madrid**. A zero is a valid forecast. Missing or incomplete
+days and 23- or 25-hour clock-change days yield **Unavailable** for all four.
+Residual load works even when the other three sensors are disabled.
+
+Enabled sensors and the action share one in-memory cache across tariffs.
+At startup and on the hour, sensors use today's cached values. If a regular
+day is missing, they request the three indicators together in one update
+cycle. Hourly cache misses are staggered by up to 30 seconds. A failed
+update gets one additional check after about five minutes, subject to provider
+backoff. A missing tomorrow alone never triggers a sensor request. An action
+call can update or invalidate today's values before the next hour.
+
+Disabling the last forecast sensor stops scheduled forecast work. Price polling
+is independent. For a full time series use the action below. The sensors store
+only the current hour and do not attach forecast arrays to their states.
+
+The cache belongs to the selected private connection. Reloading or removing
+that entry invalidates its forecasts even if another tariff uses the same
+token. Enabled sensors can then request fresh data through the selected
+connection.
 
 ## Mainland forecast action
 
 Call `pvpc_next.get_residual_forecast` without parameters and capture the response.
 It reuses a loaded entry with private access enabled, preferring the mainland
-tariff and breaking ties by entry ID. It creates no sensors or scheduled polls.
+tariff and breaking ties by entry ID. It works with all forecast sensors disabled.
 
 ```yaml
 - action: pvpc_next.get_residual_forecast

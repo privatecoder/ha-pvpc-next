@@ -1,4 +1,4 @@
-"""Read-only, on-demand ESIOS D+1 series. No dependency on the price poller."""
+"""Shared ESIOS D+1 series, independent of price polling."""
 
 from __future__ import annotations
 
@@ -355,9 +355,34 @@ class Forecast:
         }
         self._checks = {}
 
-    async def read(self) -> dict:
+    def current_hour(self) -> dict[str, float]:
+        """Project the validated Madrid day without waiting for a network request."""
+        access = self._access()
+        if access is None or self._scope != (
+            access[0],
+            sha256(access[1].encode()).digest(),
+        ):
+            return {}
+        now = _now()
+        day = self._days.get(now.date().isoformat())
+        if not day:
+            return {}
+        demand = day["demand_mw"][now.hour]
+        wind = day["wind_mw"][now.hour]
+        solar = day["solar_mw"][now.hour]
+        return {
+            "forecast_demand": demand,
+            "forecast_wind": wind,
+            "forecast_solar": solar,
+            "forecast_residual_load": demand - wind - solar,
+        }
+
+    async def read(self, *, sensor_demand: Callable[[], bool] | None = None) -> dict:
         """Return validated public values only. Never log upstream exceptions."""
         async with self._lock:
+            # The last sensor can disappear while an action owns the lock.
+            if sensor_demand is not None and not sensor_demand():
+                return _response()
             access = self._access()
             if access is None:
                 self._reset()
@@ -382,6 +407,10 @@ class Forecast:
             if (
                 digest in self._refusals
                 or now < self._until
+                or (
+                    sensor_demand is not None
+                    and (not _regular(today) or today.isoformat() in self._days)
+                )
                 or all(d.isoformat() in self._days for d in _expected(today))
             ):
                 return _response(self._days, self._checks)

@@ -90,6 +90,18 @@
   },
   "entity": {
     "sensor": {
+      "forecast_demand": {
+        "name": "Mainland demand forecast"
+      },
+      "forecast_wind": {
+        "name": "Mainland wind forecast"
+      },
+      "forecast_solar": {
+        "name": "Mainland solar forecast"
+      },
+      "forecast_residual_load": {
+        "name": "Mainland residual load forecast"
+      },
       "price_level": {
         "state": {
           "very_cheap": "Very cheap",

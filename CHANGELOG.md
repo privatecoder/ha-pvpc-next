@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased (2.5.0)
+
+- Add four individually enabled mainland forecast sensors for private entries. Demand, wind, photovoltaic generation and residual load show the current Madrid hour in MW. All four are disabled by default.
+- Share the existing forecast cache, access selection and retry limits across tariffs and the schema 1 action. Enabled sensors use cached hours and fetch only when today's regular day is missing. Incomplete and clock-change days are unavailable.
+- Add English, German, Spanish and Catalan names and document activation. Price polling and the response schema remain unchanged.
+
 ## 2.4.0
 
 - Add the optional response action `pvpc_next.get_residual_forecast` for mainland D+1 demand, wind and photovoltaic output for today and tomorrow. It reuses the configured private ESIOS access on demand. Only complete Madrid days appear in `days`, as 24 hourly means in MW. Missing access, missing data and clock changes can leave this collection empty. No effect on price polling.
