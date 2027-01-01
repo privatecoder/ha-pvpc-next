@@ -1,19 +1,22 @@
 """The PVPC Next integration to collect Spain official electric prices."""
+
 from __future__ import annotations
 
 import logging
+from collections import Counter
+from collections.abc import Callable
 from datetime import datetime, timedelta
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_API_TOKEN
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
 from .aiopvpc import BadApiTokenAuthError, DEFAULT_POWER_KW, EsiosApiData, PVPCData
-from .aiopvpc.const import SENSOR_KEY_TO_DATAID
+from .aiopvpc.const import KEY_PVPC, SENSOR_KEY_TO_DATAID
 from .const import (
     ATTR_POWER_P1,
     ATTR_POWER_P3,
@@ -87,6 +90,9 @@ class ElecPricesDataUpdateCoordinator(  # pylint: disable=too-few-public-methods
                 "Indexed mode requested but private API is disabled; falling back to PVPC mode"
             )
 
+        self._active_series = set(sensor_keys)
+        self._series_users: Counter[str] = Counter()
+        self._diagnostic_users = 0
         self.api = PVPCData(
             session=async_get_clientsession(hass),
             tariff=config[ATTR_TARIFF],
@@ -110,6 +116,46 @@ class ElecPricesDataUpdateCoordinator(  # pylint: disable=too-few-public-methods
     def entry_id(self) -> str:
         """Return entry ID."""
         return self.config_entry.entry_id
+
+    @property
+    def _polling_series(self) -> set[str]:
+        """Diagnostics can share any feed, but a poll must never be empty."""
+        if self._diagnostic_users and not self._active_series:
+            return {KEY_PVPC}
+        return self._active_series.copy()
+
+    def _sync_series(self, previous: set[str]) -> None:
+        """Only change the API subscriptions whose effective consumers changed."""
+        current = self._polling_series
+        for key in previous - current:
+            self.api.update_active_sensors(key, False)
+        for key in current - previous:
+            self.api.update_active_sensors(key, True)
+
+    @callback
+    def subscribe_series(self, *keys: str) -> Callable[[], None]:
+        """Share price series, using an empty key list for diagnostics."""
+        previous = self._polling_series
+        if not keys:
+            self._diagnostic_users += 1
+        self._series_users.update(keys)
+        self._active_series.update(keys)
+        self._sync_series(previous)
+        if set(keys) - previous:
+            self.hass.async_create_task(self.async_request_refresh())
+
+        @callback
+        def unsubscribe() -> None:
+            previous = self._polling_series
+            if not keys:
+                self._diagnostic_users -= 1
+            for key in keys:
+                self._series_users[key] -= 1
+                if not self._series_users[key]:
+                    self._active_series.remove(key)
+            self._sync_series(previous)
+
+        return unsubscribe
 
     @property
     def better_price_target(self) -> str:

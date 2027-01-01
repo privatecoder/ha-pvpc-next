@@ -3,7 +3,12 @@
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from custom_components.pvpc_next.aiopvpc.const import KEY_INDEXED, KEY_PVPC
+import pytest
+from custom_components.pvpc_next.aiopvpc.const import (
+    KEY_INDEXED,
+    KEY_INJECTION,
+    KEY_PVPC,
+)
 from homeassistant.const import CONF_API_TOKEN, CONF_NAME
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -55,7 +60,7 @@ def _entry_data(price_mode: str = "pvpc", show_reference_price: bool = False) ->
     }
 
 
-def test_current_price_uses_indexed_series_when_mode_is_indexed(hass):
+async def test_current_price_uses_indexed_series_when_mode_is_indexed(hass):
     """Current Price should read indexed state/attributes in indexed mode."""
     entry = MockConfigEntry(
         domain=DOMAIN,
@@ -80,7 +85,88 @@ def test_current_price_uses_indexed_series_when_mode_is_indexed(hass):
     assert sensor.extra_state_attributes["price_position"] == 1
 
 
-def test_price_mode_diagnostic_sensor_reports_effective_mode(hass):
+async def test_refresh_failure_hides_stale_readings(hass):
+    """A failed refresh takes both prices and derived entities offline."""
+    entry = MockConfigEntry(domain=DOMAIN, version=7, data=_entry_data())
+    coordinator = ElecPricesDataUpdateCoordinator(hass, entry, {KEY_PVPC}, False)
+    coordinator.data = SimpleNamespace(availability={KEY_PVPC: True})
+    price = ElecPriceSensor(coordinator, SENSOR_TYPES[0], DEFAULT_TARIFF)
+    desc = next(item for item in ATTRIBUTE_SENSOR_TYPES if item.key == "pvpc_min_price")
+    minimum = PVPCAttributeSensor(coordinator, desc, DEFAULT_TARIFF)
+    assert price.available and minimum.available
+    coordinator.last_update_success = False
+    assert not price.available
+    assert not minimum.available
+
+
+async def test_pvpc_id_is_independent_of_price_payload(hass):
+    """The diagnostic indicator ID is fixed even if the series is missing."""
+    entry = MockConfigEntry(domain=DOMAIN, version=7, data=_entry_data())
+    coordinator = ElecPricesDataUpdateCoordinator(hass, entry, {KEY_PVPC}, True)
+    coordinator.data = SimpleNamespace(availability={KEY_PVPC: False})
+    desc = next(item for item in ATTRIBUTE_SENSOR_TYPES if item.key == "pvpc_data_id")
+    sensor = PVPCAttributeSensor(coordinator, desc, DEFAULT_TARIFF)
+    assert sensor.available
+    assert sensor.native_value == "1001"
+
+
+@pytest.mark.parametrize("price_key", [KEY_PVPC, KEY_INJECTION])
+async def test_diagnostics_keep_a_series_after_last_price_is_removed(hass, price_key):
+    """An entry with only diagnostic listeners still needs a valid poll."""
+    entry = MockConfigEntry(domain=DOMAIN, version=7, data=_entry_data())
+    coordinator = ElecPricesDataUpdateCoordinator(
+        hass, entry, {price_key}, price_key == KEY_INJECTION
+    )
+    desc = next(item for item in ATTRIBUTE_SENSOR_TYPES if item.key == "pvpc_data_id")
+    diagnostic = PVPCAttributeSensor(coordinator, desc, DEFAULT_TARIFF)
+    diagnostic.hass = hass
+    unsubscribe = coordinator.subscribe_series(price_key)
+    await diagnostic.async_added_to_hass()
+    try:
+        assert coordinator.api._sensor_keys == {price_key}
+        unsubscribe()
+        assert coordinator.api._sensor_keys == {KEY_PVPC}
+    finally:
+        diagnostic._call_on_remove_callbacks()
+    assert not coordinator.api._sensor_keys
+
+
+async def test_canary_repeated_hour_attributes_are_exposed(hass):
+    """The Canary Islands repeat 01:00 when clocks move back."""
+    entry = MockConfigEntry(domain=DOMAIN, version=7, data=_entry_data())
+    coordinator = ElecPricesDataUpdateCoordinator(hass, entry, {KEY_PVPC}, False)
+    sensor = ElecPriceSensor(coordinator, SENSOR_TYPES[0], DEFAULT_TARIFF)
+    attributes = {
+        "price_01h": 0.11,
+        "price_01h_d": 0.12,
+        "price_next_day_01h": 0.13,
+        "price_next_day_01h_d": 0.14,
+    }
+    coordinator.api.sensor_attributes[KEY_PVPC] = attributes
+    assert sensor.extra_state_attributes == {**attributes, "mode": "pvpc"}
+
+
+def test_daily_extremes_refresh_at_hour_boundaries():
+    """The midnight callback must refresh both extrema without waiting for a poll."""
+    descriptions = {desc.key: desc for desc in ATTRIBUTE_SENSOR_TYPES}
+    for key in ("pvpc_min_price", "pvpc_max_price"):
+        assert descriptions[key].update_on_hour
+
+
+def test_price_levels_expose_all_enum_options():
+    """Automations can enumerate every price category."""
+    for desc in ATTRIBUTE_SENSOR_TYPES:
+        if desc.translation_key == "price_level":
+            assert desc.options == [
+                "very_cheap",
+                "cheap",
+                "neutral",
+                "expensive",
+                "very_expensive",
+            ]
+
+
+async def test_price_mode_diagnostic_sensor_reports_effective_mode(hass):
     """Price mode diagnostic sensor should expose effective mode label."""
     entry = MockConfigEntry(
         domain=DOMAIN,
@@ -94,7 +180,9 @@ def test_price_mode_diagnostic_sensor_reports_effective_mode(hass):
         )
 
     coordinator.data = SimpleNamespace(availability={KEY_PVPC: True})
-    desc = next(item for item in ATTRIBUTE_SENSOR_TYPES if item.key == "pvpc_price_mode")
+    desc = next(
+        item for item in ATTRIBUTE_SENSOR_TYPES if item.key == "pvpc_price_mode"
+    )
     sensor = PVPCAttributeSensor(coordinator, desc, DEFAULT_TARIFF)
 
     assert sensor.native_value == "indexed"

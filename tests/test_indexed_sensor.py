@@ -1,8 +1,12 @@
 """Tests for indexed price sensor wiring."""
 
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, call, patch
 
-from custom_components.pvpc_next.aiopvpc.const import KEY_ADJUSTMENT, KEY_INDEXED
+from custom_components.pvpc_next.aiopvpc.const import (
+    KEY_ADJUSTMENT,
+    KEY_INDEXED,
+    KEY_PVPC,
+)
 from homeassistant.const import CONF_API_TOKEN, CONF_NAME
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -54,7 +58,9 @@ def test_make_sensor_unique_id_supports_indexed() -> None:
     assert make_sensor_unique_id("2.0TD", KEY_INDEXED) == "2.0TD_INDEXED"
 
 
-async def test_reference_indexed_sensor_is_created_and_requests_adjustment(hass) -> None:
+async def test_reference_indexed_sensor_is_created_and_requests_adjustment(
+    hass,
+) -> None:
     """PVPC mode should expose Current Indexed Price and fetch ADJUSTMENT series."""
     entry = MockConfigEntry(
         domain=DOMAIN,
@@ -93,3 +99,43 @@ async def test_reference_indexed_sensor_is_created_and_requests_adjustment(hass)
 
     coordinator.api.update_active_sensors.assert_any_call(KEY_ADJUSTMENT, True)
     mock_create_task.assert_called_once()
+
+    # The entity was attached manually outside the HA platform.
+    mock_create_task.call_args.args[0].close()
+    indexed_entity._call_on_remove_callbacks()
+
+
+async def test_shared_pvpc_polling_survives_removal_of_current_price(hass):
+    """Indexed reference and Current Price share a single PVPC subscription."""
+    entry = MockConfigEntry(
+        domain=DOMAIN, version=7, unique_id=DEFAULT_TARIFF, data=_entry_data()
+    )
+    with patch("custom_components.pvpc_next.coordinator.PVPCData"):
+        coordinator = ElecPricesDataUpdateCoordinator(
+            hass, entry, {KEY_PVPC, KEY_ADJUSTMENT}, True
+        )
+    coordinator.api.using_private_api = True
+    coordinator.async_request_refresh = AsyncMock()
+    entry.runtime_data = coordinator
+    entities = []
+    await async_setup_entry(hass, entry, entities.extend)
+    current, reference = [
+        item
+        for item in entities
+        if item.entity_description.key in (KEY_PVPC, KEY_INDEXED)
+    ]
+    for entity in (current, reference):
+        entity.hass = hass
+        await entity.async_added_to_hass()
+    await hass.async_block_till_done()
+    current._call_on_remove_callbacks()
+    try:
+        assert (
+            call(KEY_PVPC, False)
+            not in coordinator.api.update_active_sensors.call_args_list
+        )
+        coordinator.async_request_refresh.assert_not_awaited()
+    finally:
+        reference._call_on_remove_callbacks()
+    coordinator.api.update_active_sensors.assert_any_call(KEY_PVPC, False)
+    coordinator.api.update_active_sensors.assert_any_call(KEY_ADJUSTMENT, False)

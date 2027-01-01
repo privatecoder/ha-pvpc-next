@@ -9,18 +9,20 @@ import aiohttp
 import voluptuous as vol
 
 from homeassistant.config_entries import (
-    SOURCE_REAUTH,
     ConfigEntry,
     ConfigFlow,
     OptionsFlowWithReload,
 )
 from homeassistant.const import CONF_API_TOKEN, CONF_NAME
-from homeassistant.core import callback
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
     SelectSelector,
     SelectSelectorConfig,
     SelectSelectorMode,
+    TextSelector,
+    TextSelectorConfig,
+    TextSelectorType,
 )
 from homeassistant.util import dt as dt_util
 
@@ -47,7 +49,6 @@ from .const import (
     LEGACY_ATTR_ENABLE_INJECTION_PRICE,
     LEGACY_ATTR_POWER,
     LEGACY_ATTR_POWER_P2_P3,
-    LEGACY_ATTR_POWER_P3,
     DEFAULT_BETTER_PRICE_TARGET,
     DEFAULT_ENABLE_PRIVATE_API,
     DEFAULT_PRICE_MODE,
@@ -57,6 +58,7 @@ from .const import (
     UPDATE_FREQUENCY_OPTIONS,
     VALID_POWER,
     VALID_TARIFF,
+    is_valid_api_token,
     normalize_holiday_source,
     normalize_price_mode,
 )
@@ -66,6 +68,29 @@ _MAIL_TO_LINK = (
 )
 
 
+_REPLACE_TOKEN = "replace_api_token"
+_TOKEN_SCHEMA = vol.Schema(
+    {
+        vol.Required(CONF_API_TOKEN): TextSelector(
+            TextSelectorConfig(type=TextSelectorType.PASSWORD)
+        )
+    }
+)
+
+
+async def _token_error(hass: HomeAssistant, token: str) -> str | None:
+    """Reject missing credentials and distinguish provider outages from rejection."""
+    if not is_valid_api_token(token):
+        return "invalid_auth"
+    api = PVPCData(session=async_get_clientsession(hass))
+    try:
+        if not await api.check_api_token(dt_util.utcnow(), token):
+            return "invalid_auth"
+    except (aiohttp.ClientError, TimeoutError):
+        return "cannot_connect"
+    return None
+
+
 def _available_price_modes(enable_private_api: bool, api_token: str | None) -> list[str]:
     """Return selectable price modes for current auth settings."""
     if enable_private_api and api_token:
@@ -73,7 +98,29 @@ def _available_price_modes(enable_private_api: bool, api_token: str | None) -> l
     return [DEFAULT_PRICE_MODE]
 
 
-class PVPCOptionsFlowHandler(OptionsFlowWithReload):
+class _TokenStep:
+    """Verify a newly entered private API token in both setup and options."""
+
+    async def async_step_api_token(self, user_input: dict[str, Any] | None = None):
+        """Keep the field and request instructions available on validation errors."""
+        errors = {}
+        if user_input is not None:
+            token = user_input[CONF_API_TOKEN]
+            if error := await _token_error(self.hass, token):
+                errors["base"] = error
+            else:
+                self._api_token = token
+                return await self.async_step_price_mode()
+
+        return self.async_show_form(
+            step_id="api_token",
+            data_schema=_TOKEN_SCHEMA,
+            description_placeholders={"mail_to_link": _MAIL_TO_LINK},
+            errors=errors,
+        )
+
+
+class PVPCOptionsFlowHandler(_TokenStep, OptionsFlowWithReload):
     """Handle PVPC options flow."""
 
     _power_p1: float | None = None
@@ -206,6 +253,8 @@ class PVPCOptionsFlowHandler(OptionsFlowWithReload):
                 vol.Required(ATTR_ENABLE_PRIVATE_API, default=enable_private_api): bool,
             }
         )
+        if is_valid_api_token(api_token):
+            schema = schema.extend({vol.Optional(_REPLACE_TOKEN, default=False): bool})
 
         if user_input is not None:
             self._power_p1 = user_input[ATTR_POWER_P1]
@@ -221,10 +270,10 @@ class PVPCOptionsFlowHandler(OptionsFlowWithReload):
             self._enable_private_api = user_input[ATTR_ENABLE_PRIVATE_API]
             self._show_reference_price = bool(show_reference_price)
             if self._enable_private_api:
-                self._api_token = options.get(CONF_API_TOKEN, data.get(CONF_API_TOKEN))
-                if self._api_token:
+                if is_valid_api_token(api_token) and not user_input.get(_REPLACE_TOKEN):
+                    self._api_token = api_token
                     return await self.async_step_price_mode()
-                return await self.async_step_api_token(user_input)
+                return await self.async_step_api_token()
             self._price_mode = DEFAULT_PRICE_MODE
             return self.async_create_entry(
                 title="",
@@ -247,25 +296,6 @@ class PVPCOptionsFlowHandler(OptionsFlowWithReload):
             )
 
         return self.async_show_form(step_id="init", data_schema=schema)
-
-    async def async_step_api_token(self, user_input: dict[str, Any] | None = None):
-        """Handle optional API token step for extra sensors."""
-        api_token = user_input.get(CONF_API_TOKEN) if user_input else None
-        if user_input is not None and api_token:
-            self._api_token = api_token
-            return await self.async_step_price_mode()
-
-        default_token = self._api_token or self.config_entry.options.get(
-            CONF_API_TOKEN, self.config_entry.data.get(CONF_API_TOKEN)
-        )
-
-        schema = vol.Schema({vol.Required(CONF_API_TOKEN, default=default_token): str})
-
-        return self.async_show_form(
-            step_id="api_token",
-            data_schema=schema,
-            description_placeholders={"mail_to_link": _MAIL_TO_LINK},
-        )
 
     async def async_step_price_mode(self, user_input: dict[str, Any] | None = None):
         """Select price mode after private API credentials are available."""
@@ -336,7 +366,7 @@ class PVPCOptionsFlowHandler(OptionsFlowWithReload):
         return self.async_show_form(step_id="price_mode", data_schema=schema)
 
 
-class TariffSelectorConfigFlow(ConfigFlow, domain=DOMAIN):
+class TariffSelectorConfigFlow(_TokenStep, ConfigFlow, domain=DOMAIN):
     """Handle config flow for PVPC Next."""
 
     VERSION = 7
@@ -354,7 +384,6 @@ class TariffSelectorConfigFlow(ConfigFlow, domain=DOMAIN):
     _next_power_period_in_update: str | None = None
     _holiday_source: str | None = None
     _api_token: str | None = None
-    _api: PVPCData | None = None
 
     @staticmethod
     @callback
@@ -485,48 +514,6 @@ class TariffSelectorConfigFlow(ConfigFlow, domain=DOMAIN):
 
         return self.async_show_form(step_id="user", data_schema=data_schema)
 
-    async def async_step_api_token(self, user_input: dict[str, Any] | None = None):
-        """Optional step to set API token."""
-        if user_input is not None:
-            self._api_token = user_input[CONF_API_TOKEN]
-            return await self._async_verify("api_token")
-
-        schema = vol.Schema({vol.Required(CONF_API_TOKEN, default=self._api_token): str})
-        return self.async_show_form(
-            step_id="api_token",
-            data_schema=schema,
-            description_placeholders={"mail_to_link": _MAIL_TO_LINK},
-        )
-
-    async def _async_verify(self, step_id: str):
-        """Verify API token if used."""
-        errors: dict[str, str] = {}
-        auth_ok = True
-
-        if self._api_token:
-            if not self._api:
-                self._api = PVPCData(session=async_get_clientsession(self.hass))
-            try:
-                auth_ok = await self._api.check_api_token(
-                    dt_util.utcnow(), self._api_token
-                )
-            except (aiohttp.ClientError, TimeoutError):
-                # transient failure: the API could not be reached,
-                # which says nothing about the token being valid
-                errors["base"] = "cannot_connect"
-                return self.async_show_form(step_id=step_id, errors=errors)
-
-        if not auth_ok:
-            errors["base"] = "invalid_auth"
-            return self.async_show_form(step_id=step_id, errors=errors)
-
-        if self.source == SOURCE_REAUTH:
-            return self.async_update_reload_and_abort(
-                None, data=self._build_entry_data()
-            )
-
-        return await self.async_step_price_mode()
-
     async def async_step_price_mode(self, user_input: dict[str, Any] | None = None):
         """Select price mode after private API credentials are available."""
         selectable_price_modes = _available_price_modes(
@@ -593,52 +580,23 @@ class TariffSelectorConfigFlow(ConfigFlow, domain=DOMAIN):
         }
 
     async def async_step_reauth(self, entry_data: Mapping[str, Any]):
-        """Re-authentication step."""
-        self._api_token = entry_data.get(CONF_API_TOKEN)
-        self._name = entry_data[CONF_NAME]
-        self._tariff = entry_data[ATTR_TARIFF]
-        self._power_p1 = entry_data.get(ATTR_POWER_P1, entry_data.get(LEGACY_ATTR_POWER))
-        self._power_p3 = entry_data.get(
-            ATTR_POWER_P3,
-            entry_data.get(
-                LEGACY_ATTR_POWER_P2_P3, entry_data.get(LEGACY_ATTR_POWER_P3)
-            ),
-        )
-        self._better_price_target = entry_data.get(
-            ATTR_BETTER_PRICE_TARGET, DEFAULT_BETTER_PRICE_TARGET
-        )
-        self._holiday_source = entry_data.get(
-            ATTR_HOLIDAY_SOURCE, DEFAULT_HOLIDAY_SOURCE
-        )
-        self._price_mode = normalize_price_mode(
-            entry_data.get(ATTR_PRICE_MODE, DEFAULT_PRICE_MODE)
-        )
-        self._show_reference_price = entry_data.get(
-            ATTR_SHOW_REFERENCE_PRICE, DEFAULT_SHOW_REFERENCE_PRICE
-        )
-        self._enable_private_api = entry_data.get(
-            ATTR_ENABLE_PRIVATE_API,
-            entry_data.get(
-                LEGACY_ATTR_ENABLE_INJECTION_PRICE,
-                self._api_token is not None or DEFAULT_ENABLE_PRIVATE_API,
-            ),
-        )
-        if self._power_p1 is None:
-            self._power_p1 = DEFAULT_POWER_KW
-        if self._power_p3 is None:
-            self._power_p3 = DEFAULT_POWER_KW
-        if self._holiday_source not in HOLIDAY_SOURCES:
-            self._holiday_source = DEFAULT_HOLIDAY_SOURCE
+        """Start reauthentication without sending stored credentials to the form."""
         return await self.async_step_reauth_confirm()
 
     async def async_step_reauth_confirm(self, user_input: dict[str, Any] | None = None):
-        """Confirm re-authentication."""
-        schema = vol.Schema(
-            {
-                vol.Required(CONF_API_TOKEN, default=self._api_token): str,
-            }
+        """Replace only the token and clear any obsolete options override."""
+        errors = {}
+        if user_input is not None:
+            token = user_input[CONF_API_TOKEN]
+            if error := await _token_error(self.hass, token):
+                errors["base"] = error
+            else:
+                entry = self._get_reauth_entry()
+                options = dict(entry.options)
+                options.pop(CONF_API_TOKEN, None)
+                return self.async_update_reload_and_abort(
+                    entry, data_updates={CONF_API_TOKEN: token}, options=options
+                )
+        return self.async_show_form(
+            step_id="reauth_confirm", data_schema=_TOKEN_SCHEMA, errors=errors
         )
-        if user_input:
-            self._api_token = user_input.get(CONF_API_TOKEN)
-            return await self._async_verify("reauth_confirm")
-        return self.async_show_form(step_id="reauth_confirm", data_schema=schema)

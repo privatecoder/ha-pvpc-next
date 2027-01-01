@@ -6,6 +6,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 import logging
+from math import ceil
 from typing import Any
 
 from homeassistant.components.sensor import (
@@ -17,7 +18,6 @@ from homeassistant.components.sensor import (
 from homeassistant.const import (
     CURRENCY_EURO,
     CONF_API_TOKEN,
-    STATE_UNAVAILABLE,
     UnitOfEnergy,
     UnitOfPower,
 )
@@ -69,6 +69,9 @@ _PRICE_LEVEL_THRESHOLDS = (
     (0.6, "neutral"),
     (0.8, "expensive"),
 )
+_PRICE_LEVEL_OPTIONS = [label for _, label in _PRICE_LEVEL_THRESHOLDS] + [
+    "very_expensive"
+]
 _PRICE_LEVEL_TARGET_MAX = {
     "very_cheap": 0.2,
     "cheap": 0.4,
@@ -99,7 +102,7 @@ def _format_time_to_better_price(
         return None
     next_ts, _price, _ratio = next_target
     now_utc = ensure_utc_time(dt_util.utcnow())
-    delta_seconds = int((next_ts - now_utc).total_seconds())
+    delta_seconds = (next_ts - now_utc).total_seconds()
     return _format_time_delta(
         coordinator, "pvpc_time_to_next_best", delta_seconds
     )
@@ -116,7 +119,7 @@ def _format_time_to_next_price(
         return None
     next_ts, _price = next_price
     now_utc = ensure_utc_time(dt_util.utcnow())
-    delta_seconds = int((next_ts - now_utc).total_seconds())
+    delta_seconds = (next_ts - now_utc).total_seconds()
     return _format_time_delta(
         coordinator, "pvpc_next_price_in", delta_seconds
     )
@@ -127,17 +130,18 @@ def _format_time_to_next_period(
 ) -> str | None:
     current_prices = coordinator.data.sensors.get(KEY_PVPC, {})
     if not current_prices:
-        return STATE_UNAVAILABLE
+        return None
     local_tz = _local_timezone(coordinator)
-    now_local = ensure_utc_time(dt_util.utcnow()).astimezone(local_tz)
+    now_utc = ensure_utc_time(dt_util.utcnow())
+    now_local = now_utc.astimezone(local_tz)
     hour_start = now_local.replace(minute=0, second=0, microsecond=0)
     _current_period, _next_period, delta = get_current_and_next_price_periods(
         hour_start,
         zone_ceuta_melilla=coordinator.api.tariff != TARIFFS[0],
         holiday_source=coordinator.holiday_source,
     )
-    next_period_start = hour_start + delta
-    delta_seconds = int((next_period_start - now_local).total_seconds())
+    next_period_start = ensure_utc_time(hour_start) + delta
+    delta_seconds = (next_period_start - now_utc).total_seconds()
     return _format_time_delta(
         coordinator, "pvpc_next_period_in", delta_seconds
     )
@@ -148,17 +152,18 @@ def _format_time_to_next_power_period(
 ) -> str | None:
     current_prices = coordinator.data.sensors.get(KEY_PVPC, {})
     if not current_prices:
-        return STATE_UNAVAILABLE
+        return None
     local_tz = _local_timezone(coordinator)
-    now_local = ensure_utc_time(dt_util.utcnow()).astimezone(local_tz)
+    now_utc = ensure_utc_time(dt_util.utcnow())
+    now_local = now_utc.astimezone(local_tz)
     hour_start = now_local.replace(minute=0, second=0, microsecond=0)
     _current_period, _next_period, delta = get_current_and_next_power_periods(
         hour_start,
         zone_ceuta_melilla=coordinator.api.tariff != TARIFFS[0],
         holiday_source=coordinator.holiday_source,
     )
-    next_period_start = hour_start + delta
-    delta_seconds = int((next_period_start - now_local).total_seconds())
+    next_period_start = ensure_utc_time(hour_start) + delta
+    delta_seconds = (next_period_start - now_utc).total_seconds()
     return _format_time_delta(
         coordinator, "pvpc_next_power_period_in", delta_seconds
     )
@@ -183,16 +188,14 @@ def _get_update_frequency(
 def _format_time_delta(
     coordinator: ElecPricesDataUpdateCoordinator,
     sensor_key: str,
-    delta_seconds: int,
+    delta_seconds: float,
 ) -> str:
+    # HA invokes time callbacks slightly after the boundary. Keep the final
+    # minute visible until the target hour really starts.
     delta_seconds = max(delta_seconds, 0)
     if _get_update_frequency(coordinator, sensor_key) != "minute":
-        hours, remainder = divmod(delta_seconds, 3600)
-        if remainder:
-            hours += 1
-        return f"{hours:02d}:00"
-    hours, remainder = divmod(delta_seconds, 3600)
-    minutes = remainder // 60
+        return f"{ceil(delta_seconds / 3600):02d}:00"
+    hours, minutes = divmod(ceil(delta_seconds / 60), 60)
     return f"{hours:02d}:{minutes:02d}"
 
 
@@ -303,8 +306,7 @@ def _next_target_price(
         _log_debug_once_per_update(
             coordinator,
             "no_pvpc_prices",
-            "No PVPC prices available; better-price sensors unavailable (entry_id=%s)",
-            coordinator.entry_id,
+            "No PVPC prices available; better-price sensors unavailable",
         )
         return None
     now_utc = ensure_utc_time(dt_util.utcnow())
@@ -314,9 +316,8 @@ def _next_target_price(
         _log_debug_once_per_update(
             coordinator,
             "bad_target",
-            "Unknown better price target '%s' (entry_id=%s)",
+            "Unknown better price target '%s'",
             target,
-            coordinator.entry_id,
         )
     local_tz = _local_timezone(coordinator)
     candidates: list[tuple[datetime, float, float]] = []
@@ -348,13 +349,12 @@ def _next_target_price(
                 "no_better_candidates",
                 (
                     "No better-price candidates (target=%s max_ratio=%s "
-                    "future_prices=%d total_prices=%d entry_id=%s)"
+                    "future_prices=%d total_prices=%d)"
                 ),
                 target,
                 f"{max_ratio:.2f}" if max_ratio is not None else "n/a",
                 future_prices,
                 len(current_prices),
-                coordinator.entry_id,
             )
             return None
         fallback = min(fallback_candidates, key=lambda item: (item[1], item[0]))
@@ -363,14 +363,13 @@ def _next_target_price(
             "fallback_best_price",
             (
                 "Fallback to best available price (target=%s max_ratio=%s "
-                "ts=%s price=%.5f ratio=%.2f entry_id=%s)"
+                "ts=%s price=%.5f ratio=%.2f)"
             ),
             target,
             f"{max_ratio:.2f}" if max_ratio is not None else "n/a",
             fallback[0].isoformat(),
             fallback[1],
             fallback[2],
-            coordinator.entry_id,
         )
         return fallback
     next_target = min(candidates, key=lambda item: item[0])
@@ -385,7 +384,7 @@ def _next_target_price(
             "better_target",
             (
                 "Better-price target=%s max_ratio=%.2f next=%s price=%.5f ratio=%.2f "
-                "candidates=%d sample=[%s] entry_id=%s"
+                "candidates=%d sample=[%s]"
             ),
             target,
             max_ratio,
@@ -394,7 +393,6 @@ def _next_target_price(
             next_target[2],
             len(candidates),
             sample,
-            coordinator.entry_id,
         )
     return next_target
 
@@ -575,7 +573,7 @@ ATTRIBUTE_SENSOR_TYPES: tuple[PVPCAttributeSensorDescription, ...] = (
     PVPCAttributeSensorDescription(
         key="pvpc_data_id",
         name="PVPC Data ID",
-        attribute_key="data_id",
+        value_fn=lambda _coordinator: _data_id_value(KEY_PVPC),
         icon="mdi:identifier",
         entity_category=EntityCategory.DIAGNOSTIC,
     ),
@@ -655,6 +653,7 @@ ATTRIBUTE_SENSOR_TYPES: tuple[PVPCAttributeSensorDescription, ...] = (
         key="pvpc_min_price",
         name="Min Price",
         attribute_key="min_price",
+        update_on_hour=True,
         native_unit_of_measurement=_PRICE_UNIT,
         state_class=SensorStateClass.MEASUREMENT,
         suggested_display_precision=5,
@@ -664,6 +663,7 @@ ATTRIBUTE_SENSOR_TYPES: tuple[PVPCAttributeSensorDescription, ...] = (
         key="pvpc_max_price",
         name="Max Price",
         attribute_key="max_price",
+        update_on_hour=True,
         native_unit_of_measurement=_PRICE_UNIT,
         state_class=SensorStateClass.MEASUREMENT,
         suggested_display_precision=5,
@@ -702,6 +702,7 @@ ATTRIBUTE_SENSOR_TYPES: tuple[PVPCAttributeSensorDescription, ...] = (
         value_fn=_next_price_level,
         device_class=SensorDeviceClass.ENUM,
         translation_key="price_level",
+        options=_PRICE_LEVEL_OPTIONS,
         update_every_minute=False,
         icon="mdi:scale-balance",
         update_on_hour=True,
@@ -736,6 +737,7 @@ ATTRIBUTE_SENSOR_TYPES: tuple[PVPCAttributeSensorDescription, ...] = (
         value_fn=_price_ratio_category,
         device_class=SensorDeviceClass.ENUM,
         translation_key="price_level",
+        options=_PRICE_LEVEL_OPTIONS,
         update_every_minute=False,
         icon="mdi:scale-balance",
         update_on_hour=True,
@@ -746,6 +748,7 @@ ATTRIBUTE_SENSOR_TYPES: tuple[PVPCAttributeSensorDescription, ...] = (
         value_fn=_better_price_level,
         device_class=SensorDeviceClass.ENUM,
         translation_key="price_level",
+        options=_PRICE_LEVEL_OPTIONS,
         update_every_minute=False,
         icon="mdi:scale-balance",
         update_on_hour=True,
@@ -787,6 +790,7 @@ _PRICE_SENSOR_ATTRIBUTES_MAP = {
     "next_best_at": "next_best_at",
     "price_00h": "price_00h",
     "price_01h": "price_01h",
+    "price_01h_d": "price_01h_d",  # Canary Islands repeated hour
     "price_02h": "price_02h",
     "price_02h_d": "price_02h_d",  # only on DST day change with 25h
     "price_03h": "price_03h",
@@ -823,6 +827,7 @@ _PRICE_SENSOR_ATTRIBUTES_MAP = {
     "next_best_at (next day)": "next_best_at (next day)",
     "price_next_day_00h": "price_next_day_00h",
     "price_next_day_01h": "price_next_day_01h",
+    "price_next_day_01h_d": "price_next_day_01h_d",
     "price_next_day_02h": "price_next_day_02h",
     "price_next_day_02h_d": "price_next_day_02h_d",
     "price_next_day_03h": "price_next_day_03h",
@@ -857,10 +862,7 @@ async def async_setup_entry(
     """Set up the electricity price sensor from config_entry."""
     coordinator = entry.runtime_data
     if entry.unique_id is None:
-        _LOGGER.debug(
-            "Config entry has no unique_id; falling back to entry_id (entry_id=%s)",
-            entry.entry_id,
-        )
+        _LOGGER.debug("Config entry has no unique_id, using fallback")
     entry_unique_id = entry.unique_id or entry.entry_id
     config = {**entry.data, **entry.options}
     api_token = config.get(CONF_API_TOKEN)
@@ -930,7 +932,7 @@ class ElecPriceSensor(CoordinatorEntity[ElecPricesDataUpdateCoordinator], Sensor
     def available(self) -> bool:
         """Return if entity is available."""
         sensor_key = self._effective_sensor_key
-        return self.coordinator.data.availability.get(
+        return super().available and self.coordinator.data.availability.get(
             sensor_key, False
         )
 
@@ -950,25 +952,10 @@ class ElecPriceSensor(CoordinatorEntity[ElecPricesDataUpdateCoordinator], Sensor
         """Handle entity which will be added."""
         await super().async_added_to_hass()
         sensor_key = self._effective_sensor_key
-        if sensor_key == KEY_INDEXED:
-            # INDEXED is a composed series (PVPC - ADJUSTMENT); request ADJUSTMENT data.
-            self.coordinator.api.update_active_sensors(KEY_ADJUSTMENT, True)
-            self.async_on_remove(
-                lambda: self.coordinator.api.update_active_sensors(
-                    KEY_ADJUSTMENT, False
-                )
-            )
-            self.hass.async_create_task(self.coordinator.async_request_refresh())
-        else:
-            # Enable API downloads for this sensor
-            self.coordinator.api.update_active_sensors(
-                sensor_key, True
-            )
-            self.async_on_remove(
-                lambda: self.coordinator.api.update_active_sensors(
-                    sensor_key, False
-                )
-            )
+        keys = (
+            (KEY_PVPC, KEY_ADJUSTMENT) if sensor_key == KEY_INDEXED else (sensor_key,)
+        )
+        self.async_on_remove(self.coordinator.subscribe_series(*keys))
 
         # Update 'state' value in hour changes
         self.async_on_remove(
@@ -976,12 +963,7 @@ class ElecPriceSensor(CoordinatorEntity[ElecPricesDataUpdateCoordinator], Sensor
                 self.hass, self.update_current_price, second=[0], minute=[0]
             )
         )
-        _LOGGER.debug(
-            "Setup of ESIOS sensor %s (%s, unique_id: %s)",
-            self.entity_description.key,
-            self.entity_id,
-            self._attr_unique_id,
-        )
+        _LOGGER.debug("Setup of ESIOS sensor %s", self.entity_description.key)
 
     @callback
     def update_current_price(self, now: datetime) -> None:
@@ -1042,11 +1024,16 @@ class PVPCAttributeSensor(CoordinatorEntity[ElecPricesDataUpdateCoordinator], Se
         """Return if entity is available."""
         if self.entity_description.entity_category == EntityCategory.DIAGNOSTIC:
             return self.coordinator.last_update_success
-        return self.coordinator.data.availability.get(KEY_PVPC, False)
+        return super().available and self.coordinator.data.availability.get(
+            KEY_PVPC, False
+        )
 
     async def async_added_to_hass(self) -> None:
         """Handle entity which will be added."""
         await super().async_added_to_hass()
+        diagnostic = self.entity_description.entity_category == EntityCategory.DIAGNOSTIC
+        keys = () if diagnostic else (KEY_PVPC,)
+        self.async_on_remove(self.coordinator.subscribe_series(*keys))
         if self.entity_description.update_every_minute:
             self.async_on_remove(
                 async_track_time_change(

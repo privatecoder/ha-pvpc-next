@@ -47,6 +47,17 @@ VALID_BETTER_PRICE_TARGET = vol.In(BETTER_PRICE_TARGETS)
 VALID_PRICE_MODE = vol.In(PRICE_MODES)
 
 
+def is_valid_api_token(token: object) -> bool:
+    """Check the format before using a credential in an HTTP header."""
+    return (
+        isinstance(token, str)
+        and bool(token)
+        and token.isascii()
+        and token.isprintable()
+        and token.strip() == token
+    )
+
+
 def normalize_better_price_target(target: str | None) -> str:
     """Return canonical better-price target label."""
     if not target:

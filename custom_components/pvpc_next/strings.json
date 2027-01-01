@@ -27,16 +27,16 @@
       },
       "reauth_confirm": {
         "data": {
-          "api_token": "API Token",
-          "description": "Re-authenticate with a valid token"
-        }
+          "api_token": "API Token"
+        },
+        "description": "Re-authenticate with a valid token"
       },
       "user": {
         "description": "ha-pvpc-next works without a token (public API). If you have a token, enable the checkbox below (private API), which also allows using indexed price mode and fetching injection price, day-ahead wholesale price (OMIE), and the regulated gas adjustment (MAG tax).",
         "data": {
           "name": "Sensor Name",
           "power_p1": "P1 (punta) (kW)",
-          "power_p3": "P3 (llano) (kW)",
+          "power_p3": "P3 (valle) (kW)",
           "tariff": "Applicable tariff by geographic zone",
           "better_price_target": "Better Price Target",
           "next_price_in_update": "Next Price In update frequency",
@@ -50,6 +50,11 @@
     }
   },
   "options": {
+    "error": {
+      "invalid_auth": "Invalid authentication.",
+      "cannot_connect": "Failed to connect: the ESIOS API could not be reached.",
+      "indexed_requires_private_api": "Indexed mode requires private API and a valid API token."
+    },
     "step": {
       "api_token": {
         "data": {
@@ -62,14 +67,15 @@
         "description": "ha-pvpc-next works without a token (public API). If you have a token, enable the checkbox below (private API), which also allows using indexed price mode and fetching injection price, day-ahead wholesale price (OMIE), and the regulated gas adjustment (MAG tax).",
         "data": {
           "power_p1": "P1 (punta) (kW)",
-          "power_p3": "P3 (llano) (kW)",
+          "power_p3": "P3 (valle) (kW)",
           "better_price_target": "Better Price Target",
           "next_price_in_update": "Next Price In update frequency",
           "next_best_in_update": "Next Best In update frequency",
           "next_period_in_update": "Next Period In update frequency",
           "next_power_period_in_update": "Next Power Period In update frequency",
           "holiday_source": "Holiday source",
-          "enable_private_api": "Enable API token fetching (private API)"
+          "enable_private_api": "Enable API token fetching (private API)",
+          "replace_api_token": "Replace API token"
         }
       },
       "price_mode": {

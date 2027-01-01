@@ -27,16 +27,16 @@
       },
       "reauth_confirm": {
         "data": {
-          "api_token": "API Token",
-          "description": "Mit einem gültigen Token erneut authentifizieren"
-        }
+          "api_token": "API Token"
+        },
+        "description": "Mit einem gültigen Token erneut authentifizieren"
       },
       "user": {
         "description": "ha-pvpc-next funktioniert auch ohne Token (public API). Falls du einen Token hast, aktiviere die Checkbox unten (private API), womit auch der Index-Preis-Modus genutzt sowie Einspeisepreis, Großhandels-Day-Ahead-Preis (OMIE) und gesetzlicher Gas-Ausgleich (MAG tax) abgerufen werden können.",
         "data": {
           "name": "Sensorname",
           "power_p1": "P1 (punta) (kW)",
-          "power_p3": "P3 (llano) (kW)",
+          "power_p3": "P3 (valle) (kW)",
           "tariff": "Geltender Tarif nach geografischer Zone",
           "better_price_target": "Ziel für besseren Preis",
           "next_price_in_update": "Aktualisierung für Next Price In",
@@ -50,6 +50,11 @@
     }
   },
   "options": {
+    "error": {
+      "invalid_auth": "Ungültige Authentifizierung.",
+      "cannot_connect": "Verbindung fehlgeschlagen: Die ESIOS-API ist nicht erreichbar.",
+      "indexed_requires_private_api": "Der Indexmodus erfordert eine private API und einen gültigen API-Token."
+    },
     "step": {
       "api_token": {
         "data": {
@@ -62,14 +67,15 @@
         "description": "ha-pvpc-next funktioniert auch ohne Token (public API). Falls du einen Token hast, aktiviere die Checkbox unten (private API), womit auch der Index-Preis-Modus genutzt sowie Einspeisepreis, Großhandels-Day-Ahead-Preis (OMIE) und gesetzlicher Gas-Ausgleich (MAG tax) abgerufen werden können.",
         "data": {
           "power_p1": "P1 (punta) (kW)",
-          "power_p3": "P3 (llano) (kW)",
+          "power_p3": "P3 (valle) (kW)",
           "better_price_target": "Ziel für besseren Preis",
           "next_price_in_update": "Aktualisierung für Next Price In",
           "next_best_in_update": "Aktualisierung für Next Best In",
           "next_period_in_update": "Aktualisierung für Next Period In",
           "next_power_period_in_update": "Aktualisierung für Next Power Period In",
           "holiday_source": "Feiertagsquelle",
-          "enable_private_api": "Abruf über API Token aktivieren (private API)"
+          "enable_private_api": "Abruf über API Token aktivieren (private API)",
+          "replace_api_token": "API-Token ersetzen"
         }
       },
       "price_mode": {

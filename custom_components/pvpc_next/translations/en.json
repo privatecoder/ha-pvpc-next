@@ -1,0 +1,132 @@
+{
+  "config": {
+    "abort": {
+      "already_configured": "This integration is already configured.",
+      "reauth_successful": "Re-authentication successful."
+    },
+    "error": {
+      "invalid_auth": "Invalid authentication.",
+      "cannot_connect": "Failed to connect: the ESIOS API could not be reached.",
+      "indexed_requires_private_api": "Indexed mode requires private API and a valid API token."
+    },
+    "step": {
+      "api_token": {
+        "data": {
+          "api_token": "API Token"
+        },
+        "description": "To use the extended API you must request a personal token by mailing to {mail_to_link}.",
+        "title": "ESIOS API token"
+      },
+      "price_mode": {
+        "data": {
+          "price_mode": "Price mode",
+          "show_reference_price": "Show Reference Price"
+        },
+        "description": "Select which series should be used as Current Price.",
+        "title": "Price mode"
+      },
+      "reauth_confirm": {
+        "data": {
+          "api_token": "API Token"
+        },
+        "description": "Re-authenticate with a valid token"
+      },
+      "user": {
+        "description": "ha-pvpc-next works without a token (public API). If you have a token, enable the checkbox below (private API), which also allows using indexed price mode and fetching injection price, day-ahead wholesale price (OMIE), and the regulated gas adjustment (MAG tax).",
+        "data": {
+          "name": "Sensor Name",
+          "power_p1": "P1 (punta) (kW)",
+          "power_p3": "P3 (valle) (kW)",
+          "tariff": "Applicable tariff by geographic zone",
+          "better_price_target": "Better Price Target",
+          "next_price_in_update": "Next Price In update frequency",
+          "next_best_in_update": "Next Best In update frequency",
+          "next_period_in_update": "Next Period In update frequency",
+          "next_power_period_in_update": "Next Power Period In update frequency",
+          "holiday_source": "Holiday source",
+          "enable_private_api": "Enable API token fetching (private API)"
+        }
+      }
+    }
+  },
+  "options": {
+    "error": {
+      "invalid_auth": "Invalid authentication.",
+      "cannot_connect": "Failed to connect: the ESIOS API could not be reached.",
+      "indexed_requires_private_api": "Indexed mode requires private API and a valid API token."
+    },
+    "step": {
+      "api_token": {
+        "data": {
+          "api_token": "API Token"
+        },
+        "description": "To use the extended API you must request a personal token by mailing to {mail_to_link}.",
+        "title": "ESIOS API token"
+      },
+      "init": {
+        "description": "ha-pvpc-next works without a token (public API). If you have a token, enable the checkbox below (private API), which also allows using indexed price mode and fetching injection price, day-ahead wholesale price (OMIE), and the regulated gas adjustment (MAG tax).",
+        "data": {
+          "power_p1": "P1 (punta) (kW)",
+          "power_p3": "P3 (valle) (kW)",
+          "better_price_target": "Better Price Target",
+          "next_price_in_update": "Next Price In update frequency",
+          "next_best_in_update": "Next Best In update frequency",
+          "next_period_in_update": "Next Period In update frequency",
+          "next_power_period_in_update": "Next Power Period In update frequency",
+          "holiday_source": "Holiday source",
+          "enable_private_api": "Enable API token fetching (private API)",
+          "replace_api_token": "Replace API token"
+        }
+      },
+      "price_mode": {
+        "data": {
+          "price_mode": "Price mode",
+          "show_reference_price": "Show Reference Price"
+        },
+        "description": "Select which series should be used as Current Price.",
+        "title": "Price mode"
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "price_level": {
+        "state": {
+          "very_cheap": "Very cheap",
+          "cheap": "Cheap",
+          "neutral": "Neutral",
+          "expensive": "Expensive",
+          "very_expensive": "Very expensive"
+        }
+      }
+    }
+  },
+  "selector": {
+    "better_price_target": {
+      "options": {
+        "neutral": "Neutral",
+        "cheap": "Cheap",
+        "very cheap": "Very cheap"
+      }
+    },
+    "update_frequency": {
+      "options": {
+        "disabled": "Disabled",
+        "hourly": "Hourly",
+        "minute": "Every minute"
+      }
+    },
+    "holiday_source": {
+      "options": {
+        "csv": "Direct / CSV (seg-social.es)",
+        "python-holidays": "Holidays library"
+      }
+    },
+    "price_mode": {
+      "options": {
+        "pvpc": "PVPC",
+        "indexed": "Indexed"
+      }
+    }
+  }
+}
