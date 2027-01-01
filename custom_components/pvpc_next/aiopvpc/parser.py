@@ -9,6 +9,7 @@ import logging
 from collections.abc import Iterable
 from datetime import datetime, timedelta
 from itertools import groupby
+from math import isfinite
 from operator import itemgetter
 from typing import Any
 
@@ -44,18 +45,6 @@ _TZ_TO_GEOZONE: dict[str, str] = {
 }
 
 
-def _timezone_offset(tz: zoneinfo.ZoneInfo = REFERENCE_TZ) -> timedelta:
-    """Fixed offset from Europe/Madrid to the given local timezone.
-
-    Computed at a single reference date, so it is only correct for zones
-    whose offset to Madrid never changes (true for all Spanish zones,
-    which switch DST on the same dates).
-    """
-    ref_ts = datetime(2021, 1, 1, tzinfo=REFERENCE_TZ).astimezone(UTC_TZ)
-    loc_ts = datetime(2021, 1, 1, tzinfo=tz).astimezone(UTC_TZ)
-    return loc_ts - ref_ts
-
-
 def _select_geo_zone(tariff: str, tz: zoneinfo.ZoneInfo) -> str:
     """Return the ESIOS geo zone for a tariff + local timezone.
 
@@ -64,7 +53,7 @@ def _select_geo_zone(tariff: str, tz: zoneinfo.ZoneInfo) -> str:
     Europe/Madrid -> Península (shared by Baleares) and
     Atlantic/Canary -> Canarias. Any other timezone defaults to Península
     with a warning: PVPC values are national across the PCB zones, and the
-    local-time offset is applied separately by `_timezone_offset`.
+    local-time offset is applied when converting the series.
     """
     if tariff != TARIFFS[0]:
         return GEOZONE_CEUTA
@@ -79,23 +68,33 @@ def _select_geo_zone(tariff: str, tz: zoneinfo.ZoneInfo) -> str:
     return geo_zone
 
 
+def _price(value: Any) -> float:
+    if isinstance(value, bool):
+        raise ValueError("Invalid price")
+    number = float(value)
+    if not isfinite(number):
+        raise ValueError("Non-finite price")
+    return round(number / 1000.0, PRICE_PRECISION)
+
+
 def extract_prices_from_esios_public(
     data: dict[str, Any], key: str, tz: zoneinfo.ZoneInfo = REFERENCE_TZ
 ) -> EsiosResponse:
     """Parse the contents of a daily PVPC json file."""
-    ts_init = (
-        datetime.strptime(data["PVPC"][0]["Dia"], "%d/%m/%Y")
-        .replace(tzinfo=tz)
-        .astimezone(UTC_TZ)
-    )
-
-    def _parse_tariff_val(value, prec=PRICE_PRECISION) -> float:
-        return round(float(value.replace(",", ".")) / 1000.0, prec)
-
-    pvpc_prices = {
-        ts_init + timedelta(hours=i): _parse_tariff_val(values_hour[key])
-        for i, values_hour in enumerate(data["PVPC"])
-    }
+    rows = data["PVPC"]
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("Missing daily prices")
+    day = rows[0]["Dia"]
+    midnight = datetime.strptime(day, "%d/%m/%Y").replace(tzinfo=tz)
+    ts_init = midnight.astimezone(UTC_TZ)
+    end = (midnight + timedelta(days=1)).astimezone(UTC_TZ)
+    if len(rows) * timedelta(hours=1) != end - ts_init:
+        raise ValueError("Incomplete daily prices")
+    pvpc_prices = {}
+    for i, row in enumerate(rows):
+        if row["Dia"] != day:
+            raise ValueError("Mixed dates in daily prices")
+        pvpc_prices[ts_init + timedelta(hours=i)] = _price(row[key].replace(",", "."))
 
     return EsiosResponse(
         name="PVPC ESIOS",
@@ -113,19 +112,24 @@ def extract_prices_from_esios_token(
     tz: zoneinfo.ZoneInfo = REFERENCE_TZ,
 ) -> EsiosResponse:
     """Parse the contents of an 'indicator' json file from ESIOS API."""
-    offset_timezone = _timezone_offset(tz)
-    indicator_data = data.pop("indicator")
+    indicator_data = data["indicator"]
+    if str(indicator_data["id"]) != SENSOR_KEY_TO_DATAID[sensor_key]:
+        raise ValueError("Unexpected ESIOS indicator")
     unit = "•".join(mag["name"] for mag in indicator_data["magnitud"])
     unit_tiempo = "•".join(mag["name"] for mag in indicator_data["tiempo"])
     unit += f"/{unit_tiempo}"
     ts_update = datetime.now(UTC_TZ).replace(microsecond=0)
 
     def _parse_dt(ts: str) -> datetime:
-        return datetime.fromisoformat(ts).astimezone(UTC_TZ) + offset_timezone
-
-    def _value_unit_conversion(value: float) -> float:
-        # from €/MWh to €/kWh
-        return round(float(value) / 1000.0, PRICE_PRECISION)
+        stamp = datetime.fromisoformat(ts)
+        if stamp.tzinfo is None or stamp.minute or stamp.second or stamp.microsecond:
+            raise ValueError("Invalid hourly timestamp")
+        # Align the start of the Madrid delivery day with local midnight.
+        # Preserve UTC spacing even when the clock repeats an hour.
+        madrid = stamp.astimezone(REFERENCE_TZ).replace(hour=0, fold=0)
+        local = madrid.replace(tzinfo=tz)
+        offset = local.astimezone(UTC_TZ) - madrid.astimezone(UTC_TZ)
+        return stamp.astimezone(UTC_TZ) + offset
 
     value_gen = groupby(
         sorted(indicator_data["values"], key=itemgetter("geo_id")),
@@ -133,15 +137,15 @@ def extract_prices_from_esios_token(
     )
     # sort each series by timestamp: downstream consumers rely on
     # chronological iteration order of the price dicts
-    parsed_data = {
-        GEOZONE_ID2NAME[key]: dict(
-            sorted(
-                (_parse_dt(item["datetime"]), _value_unit_conversion(item["value"]))
-                for item in group
-            )
+    parsed_data = {}
+    for key, group in value_gen:
+        points = sorted(
+            (_parse_dt(row["datetime"]), _price(row["value"])) for row in group
         )
-        for key, group in value_gen
-    }
+        series = dict(points)
+        if len(series) != len(points):
+            raise ValueError("Duplicate hourly timestamp")
+        parsed_data[GEOZONE_ID2NAME[key]] = series
     if geo_zone in parsed_data:
         geo_data = parsed_data[geo_zone]
     elif GEOZONE_PENINSULA in parsed_data:

@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta
+import asyncio
+from datetime import date, datetime, timedelta, UTC
 from functools import lru_cache
 from typing import Literal, TYPE_CHECKING
 
-from ..pvpc_holidays import get_pvpc_holidays
+from ..pvpc_holidays import get_pvpc_holidays, PVPCError
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -24,8 +25,36 @@ _PRICE_HOURS_P2_CYM = (8, 9, 10, 15, 16, 17, 18, 23)
 def _national_p3_holidays(
     year: int, holiday_source: HolidaySource = DEFAULT_HOLIDAY_SOURCE
 ) -> set[date]:
-    national = get_pvpc_holidays(year, source=holiday_source)
-    return set(national)
+    if holiday_source == "csv":
+        # A cache miss on an HA timer must never perform synchronous HTTP.
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            pass
+        else:
+            raise PVPCError("CSV calendar has not been loaded")
+    calendar = get_pvpc_holidays(year, source=holiday_source)
+    national = set(calendar)
+    # Older releases let the process locale translate the Spanish filter key.
+    if isinstance(calendar, dict):
+        national.difference_update(
+            day for day, label in calendar.items() if label == "Good Friday"
+        )
+    if holiday_source == "csv":
+        # Older holiday releases return only synthetic dates for a wrong year.
+        fixed = {date(year, 11, 1), date(year, 12, 6)}
+        if not any(d.year == year and d not in fixed for d in national):
+            raise PVPCError("CSV calendar lacks dates for the requested year")
+    return national
+
+
+def _is_holiday(day: date, source: HolidaySource) -> bool:
+    try:
+        return day in _national_p3_holidays(day.year, source)
+    except (PVPCError, OSError, LookupError):
+        if source != "csv":
+            raise
+        return day in _national_p3_holidays(day.year, "python-holidays")
 
 
 def _price_period_key(
@@ -37,8 +66,7 @@ def _price_period_key(
     day = local_ts.date()
     if day.isoweekday() >= 6 or local_ts.hour < 8:
         return "P3"
-    national_holiday = day in _national_p3_holidays(day.year, holiday_source)
-    if national_holiday:
+    if _is_holiday(day, holiday_source):
         return "P3"
     if zone_ceuta_melilla and local_ts.hour in _PRICE_HOURS_P2_CYM:
         return "P2"
@@ -60,8 +88,7 @@ def _power_period_key(
     day = local_ts.date()
     if day.isoweekday() >= 6 or local_ts.hour < 8:
         return "P3"
-    national_holiday = day in _national_p3_holidays(day.year, holiday_source)
-    if national_holiday:
+    if _is_holiday(day, holiday_source):
         return "P3"
     return "P1"
 
@@ -79,6 +106,9 @@ def _walk_until_change(
         next_period := key_fn(local_ts + delta, zone_ceuta_melilla, holiday_source)
     ) == current_period:
         delta += timedelta(hours=1)
+    if local_ts.tzinfo is not None:
+        # The period boundary uses wall time, the countdown uses elapsed time.
+        delta = (local_ts + delta).astimezone(UTC) - local_ts.astimezone(UTC)
     return current_period, next_period, delta
 
 

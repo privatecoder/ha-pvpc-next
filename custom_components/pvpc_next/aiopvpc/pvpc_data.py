@@ -14,8 +14,11 @@ import json
 import logging
 import random
 import zipfile
+import zlib
 from collections import deque
 from datetime import datetime, timedelta
+from email.utils import parsedate_to_datetime
+from time import monotonic
 from typing import Any
 
 import aiohttp
@@ -49,6 +52,8 @@ from .utils import ensure_utc_time
 
 _LOGGER = logging.getLogger(__name__)
 
+_MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+
 _STANDARD_USER_AGENTS = [
     ("Mozilla/5.0 (Windows NT 6.1; Win64; x64; rv:47.0) Gecko/20100101 Firefox/47.3"),
     (
@@ -65,6 +70,52 @@ _STANDARD_USER_AGENTS = [
     ),
     "Version/10.0 Mobile/14E304 Safari/602.1",
 ]
+
+
+async def _read_prices(
+    resp: aiohttp.ClientResponse, sensor_key: str
+) -> bytearray | None:
+    """Bound the HTTP response and the extracted ZIP member independently."""
+    # Read raw bytes: ESIOS transiently serves bad Content-Type
+    # headers (e.g. `json`) and may wrap the daily file in a ZIP,
+    # so don't rely on aiohttp's strict content-type check.
+    raw = bytearray()
+    async for chunk in resp.content.iter_chunked(64 * 1024):
+        if len(raw) + len(chunk) > _MAX_RESPONSE_BYTES:
+            _LOGGER.warning("[%s] Response exceeds size limit", sensor_key)
+            return None
+        raw.extend(chunk)
+    if raw[:4] == b"PK\x03\x04":
+        try:
+            with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+                names = zf.namelist()
+                member = next(
+                    (n for n in names if n.upper().startswith("PVPC")),
+                    names[0],
+                )
+                if zf.getinfo(member).file_size > _MAX_RESPONSE_BYTES:
+                    _LOGGER.warning("[%s] ZIP exceeds size limit", sensor_key)
+                    return None
+                raw = bytearray(zf.read(member))
+        except (zipfile.BadZipFile, IndexError, RuntimeError, zlib.error, EOFError):
+            _LOGGER.warning("[%s] Corrupt ZIP payload", sensor_key)
+            return None
+    return raw
+
+
+def _retry_delay(header: str | None) -> float:
+    """Wait at least five minutes and bound excessive provider delays."""
+    if not header or len(header) > 100:
+        return 300
+    try:
+        seconds = (
+            float(header)
+            if header.isdecimal()
+            else (parsedate_to_datetime(header) - datetime.now(UTC_TZ)).total_seconds()
+        )
+    except (TypeError, ValueError, OverflowError):
+        return 300
+    return max(300, min(seconds, 86400))
 
 
 class BadApiTokenAuthError(Exception):
@@ -123,6 +174,7 @@ class PVPCData:
         self._power = power
         self._power_valley = power_valley
         self._warmed_holiday_years: set[int] = set()
+        self._retry_after: dict[str, float] = {}
 
     @property
     def using_private_api(self) -> bool:
@@ -141,29 +193,16 @@ class PVPCData:
             headers["x-api-key"] = self._api_token
             headers["Authorization"] = f"Token token={self._api_token}"
 
-        async with self._session.get(url, headers=headers) as resp:
-            if resp.status < 400:
-                # Read raw bytes: ESIOS transiently serves bad Content-Type
-                # headers (e.g. `json`) and may wrap the daily file in a ZIP,
-                # so don't rely on aiohttp's strict content-type check.
-                raw = await resp.read()
-                if raw[:4] == b"PK\x03\x04":
-                    try:
-                        with zipfile.ZipFile(io.BytesIO(raw)) as zf:
-                            names = zf.namelist()
-                            member = next(
-                                (n for n in names if n.upper().startswith("PVPC")),
-                                names[0],
-                            )
-                            raw = zf.read(member)
-                    except (zipfile.BadZipFile, IndexError):
-                        _LOGGER.warning(
-                            "[%s] Corrupt ZIP payload from '%s'", sensor_key, url
-                        )
-                        return None
+        async with self._session.get(
+            url, headers=headers, allow_redirects=not self.using_private_api
+        ) as resp:
+            if resp.status == 200:
+                raw = await _read_prices(resp, sensor_key)
+                if raw is None:
+                    return None
                 try:
                     data = json.loads(raw)
-                except ValueError:
+                except (ValueError, RecursionError):
                     _LOGGER.warning(
                         "[%s] Non-JSON payload from '%s' (%d bytes, content-type=%s)",
                         sensor_key,
@@ -190,17 +229,15 @@ class PVPCData:
                     self._data_source,
                     url,
                 )
-                raise BadApiTokenAuthError(
-                    f"[{sensor_key}] Unauthorized access "
-                    f"with API token '{self._api_token}'"
-                )
-            if resp.status == 403:
-                # transient forbidden (rate-limit/WAF), not a bad token
+                raise BadApiTokenAuthError(f"[{sensor_key}] Unauthorized API access")
+            if resp.status in (403, 429):
+                delay = _retry_delay(resp.headers.get("Retry-After"))
+                self._retry_after[sensor_key] = monotonic() + delay
                 _LOGGER.warning(
-                    "[%s] Forbidden error with '%s': %s",
+                    "[%s] HTTP %d, pausing requests for %.0f seconds",
                     sensor_key,
-                    self._data_source,
-                    url,
+                    resp.status,
+                    delay,
                 )
                 # loop user-agent and data-source
                 self._user_agents.rotate()
@@ -225,17 +262,17 @@ class PVPCData:
 
         Prices are referenced with datetimes in UTC.
         """
+        if monotonic() < self._retry_after.get(sensor_key, 0):
+            return None
         try:
             _LOGGER.debug("[%s] Requesting %s", sensor_key, url)
             async with asyncio.timeout(self._timeout):
                 response = await self._api_get_data(sensor_key, url)
                 if _LOGGER.isEnabledFor(logging.DEBUG) and response is not None:
                     _LOGGER.debug(
-                        "[%s] Response meta name=%s data_id=%s unit=%s last_update=%s",
+                        "[%s] Response data_id=%s last_update=%s",
                         sensor_key,
-                        response.name,
                         response.data_id,
-                        response.unit,
                         response.last_update,
                     )
                     for series_key, series in response.series.items():
@@ -254,18 +291,16 @@ class PVPCData:
                                 price,
                             )
                 return response
-        except (AttributeError, KeyError) as exc:
-            _LOGGER.debug("[%s] Bad try on getting prices (%s)", sensor_key, exc)
-        except (TypeError, ValueError) as exc:
-            _LOGGER.warning(
-                "[%s] Malformed response from '%s' (%s)", sensor_key, url, exc
-            )
+        except (AttributeError, KeyError):
+            _LOGGER.debug("[%s] Incomplete price response", sensor_key)
+        except (TypeError, ValueError, OverflowError, IndexError):
+            _LOGGER.warning("[%s] Malformed response from '%s'", sensor_key, url)
         except TimeoutError:
             _LOGGER.warning(
                 "[%s] Timeout error requesting data from '%s'", sensor_key, url
             )
-        except aiohttp.ClientError as exc:
-            _LOGGER.warning("[%s] Client error in '%s' -> %s", sensor_key, url, exc)
+        except aiohttp.ClientError:
+            _LOGGER.warning("[%s] Client error in '%s'", sensor_key, url)
         return None
 
     async def check_api_token(
@@ -274,7 +309,7 @@ class PVPCData:
         """
         Check if ESIOS API token is valid.
 
-        Returns False only when the API rejects the token (401).
+        Returns False for missing credentials or an API rejection (401).
         Transient failures (timeouts, connection errors, 403/5xx responses)
         are raised instead, so callers can tell a bad token apart from an
         unreachable API. The private data-source and token are kept only on
@@ -282,6 +317,9 @@ class PVPCData:
         """
         prev_data_source = self._data_source
         prev_api_token = self._api_token
+        candidate = api_token if api_token is not None else prev_api_token
+        if not candidate or not candidate.strip():
+            return False
         if api_token is not None:
             self._api_token = api_token
         self._data_source = "esios"
@@ -299,12 +337,19 @@ class PVPCData:
                     response = await self._api_get_data(KEY_PVPC, today[0])
             except BadApiTokenAuthError:
                 return False
-            except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            except (
+                AttributeError,
+                KeyError,
+                TypeError,
+                ValueError,
+                OverflowError,
+                IndexError,
+            ):
                 # malformed payload from the parsers: the token could not
                 # be validated, which is not the same as invalid
                 raise aiohttp.ClientError(
                     "ESIOS API unavailable, could not validate token"
-                ) from exc
+                ) from None
             if response is None:
                 # transient failure (403/5xx/malformed payload): the token
                 # could not be validated, which is not the same as invalid
@@ -339,7 +384,9 @@ class PVPCData:
         """
         utc_now = ensure_utc_time(now)
         local_ref_now = utc_now.astimezone(REFERENCE_TZ)
-        next_day = local_ref_now + timedelta(days=1)
+        local_now = utc_now.astimezone(self._local_timezone)
+        # Prices are indexed by local calendar day, including 23:00 in Canarias.
+        next_day = local_now + timedelta(days=1)
 
         is_first_load = current_data is None
         if current_data is None:
@@ -360,7 +407,7 @@ class PVPCData:
         urls_now, urls_next = get_daily_urls_to_download(
             self._data_source,
             api_sensors,
-            local_ref_now,
+            local_now,
             next_day,
         )
         updated = False
@@ -402,7 +449,6 @@ class PVPCData:
             current_data.last_update = utc_now
 
         if KEY_PVPC in current_data.sensors:
-            local_now = utc_now.astimezone(self._local_timezone)
             await self._async_prewarm_holidays(local_now)
 
         add_composed_price_sensors(current_data)
@@ -420,7 +466,11 @@ class PVPCData:
         local_ref_now: datetime,
     ) -> None:
         """Retry sensors that failed on first load, updating data in place."""
-        failed = [i for i, result in enumerate(results) if not result]
+        failed = [
+            i
+            for i, result in enumerate(results)
+            if not result and monotonic() >= self._retry_after.get(api_sensors[i], 0)
+        ]
         if not failed:
             return
         _LOGGER.debug(
@@ -455,38 +505,27 @@ class PVPCData:
         """
         for year in (local_now.year, local_now.year + 1):
             if year in self._warmed_holiday_years:
-                _LOGGER.debug(
-                    "Holiday warmup skipped year=%d source=%s cached=True",
-                    year,
-                    self._holiday_source,
-                )
                 continue
-            _LOGGER.debug(
-                "Holiday warmup start year=%d source=%s",
-                year,
-                self._holiday_source,
-            )
+            # The CSV endpoint has no year selector. Keep the offline preview
+            # separate so January triggers a real fetch for the new year.
             try:
-                national_holidays = await asyncio.to_thread(
-                    _national_p3_holidays,
-                    year,
-                    self._holiday_source,
+                if self._holiday_source == "csv":
+                    await asyncio.to_thread(
+                        _national_p3_holidays, year, "python-holidays"
+                    )
+                    if year != local_now.year:
+                        continue
+                await asyncio.to_thread(
+                    _national_p3_holidays, year, self._holiday_source
                 )
-            except Exception as exc:  # noqa: BLE001 - warmup is best-effort
+            except Exception:  # noqa: BLE001 - retry on the next coordinator update
                 _LOGGER.warning(
-                    "Holiday warmup failed year=%d source=%s (%s)",
+                    "Holiday warmup failed year=%d source=%s",
                     year,
                     self._holiday_source,
-                    exc,
                 )
                 continue
             self._warmed_holiday_years.add(year)
-            _LOGGER.debug(
-                "Holiday warmup year=%d source=%s count=%d",
-                year,
-                self._holiday_source,
-                len(national_holidays),
-            )
 
     async def _update_prices_series(
         self,
@@ -496,98 +535,34 @@ class PVPCData:
         url_next: str,
         local_ref_now: datetime,
     ) -> dict[datetime, float] | None:
-        current_num_prices = len(current_prices)
+        local_now = local_ref_now.astimezone(self._local_timezone)
+        midnight = local_now.replace(hour=0, minute=0, second=0, microsecond=0)
         evening = (local_ref_now.hour, local_ref_now.minute) >= (20, 20)
-        if evening and current_num_prices > 30:
-            # already have today+tomorrow prices, avoid requests
-            _LOGGER.debug(
-                "[%s] Evening download avoided, now with %d prices from %s UTC",
-                sensor_key,
-                current_num_prices,
-                next(iter(current_prices)).strftime("%Y-%m-%d %Hh"),
-            )
-            return None
-        if (
-            not evening
-            and current_num_prices > 20
-            and (
-                list(current_prices)[-12].astimezone(REFERENCE_TZ).date()
-                == local_ref_now.date()
-            )
-        ):
-            # already have today prices, avoid request
-            _LOGGER.debug(
-                "[%s] Download avoided, now with %d prices up to %s UTC",
-                sensor_key,
-                current_num_prices,
-                list(current_prices)[-1].strftime("%Y-%m-%d %Hh"),
-            )
-            return None
+        dates = [(midnight, url_now)]
+        if evening or local_now.date() < local_ref_now.date():
+            dates.append((midnight + timedelta(days=1), url_next))
 
         downloaded = False
-        if current_num_prices and (
-            next(iter(current_prices)).astimezone(REFERENCE_TZ).date()
-            == local_ref_now.date()
-        ):
-            # avoid download of today prices
-            _LOGGER.debug(
-                "[%s] Avoided: %s, with %d prices -> last: %s, download-day: %s",
-                sensor_key,
-                local_ref_now,
-                current_num_prices,
-                next(iter(current_prices)).astimezone(REFERENCE_TZ).date(),
-                local_ref_now.date(),
-            )
-        else:
-            # make API call to download today prices
-            prices_response = await self._download_daily_data(sensor_key, url_now)
-            if prices_response is None:
-                # failed fetch: keep cached prices, signal 'nothing new'
-                _LOGGER.debug("[%s] No response for %s", sensor_key, url_now)
-                return None
-            if not prices_response.series.get(sensor_key):
-                _LOGGER.debug(
-                    "[%s] Response missing series for %s (keys=%s)",
-                    sensor_key,
-                    url_now,
-                    list(prices_response.series),
-                )
-                return None
-            prices = prices_response.series[sensor_key]
-            current_prices.update(prices)
+        prices = dict(current_prices)
+        for day, url in dates:
+            start = day.astimezone(UTC_TZ)
+            end = (day + timedelta(days=1)).astimezone(UTC_TZ)
+            hours = int((end - start).total_seconds() // 3600)
+            expected = {start + timedelta(hours=h) for h in range(hours)}
+            if expected.issubset(prices):
+                continue
+            response = await self._download_daily_data(sensor_key, url)
+            points = response.series.get(sensor_key) if response else None
+            if not points or not points.keys() <= expected:
+                if day == midnight and not expected.intersection(prices):
+                    return None
+                continue
+            prices.update(points)
             downloaded = True
 
-        # At evening (after 20:20), it is possible to retrieve next day prices
-        if evening:
-            prices_fut_response = await self._download_daily_data(sensor_key, url_next)
-            if prices_fut_response is None:
-                _LOGGER.debug("[%s] No response for %s", sensor_key, url_next)
-            elif not prices_fut_response.series.get(sensor_key):
-                _LOGGER.debug(
-                    "[%s] Next-day response missing series for %s (keys=%s)",
-                    sensor_key,
-                    url_next,
-                    list(prices_fut_response.series),
-                )
-            else:
-                prices_fut = prices_fut_response.series[sensor_key]
-                current_prices.update(prices_fut)
-                downloaded = True
-
-        if _LOGGER.isEnabledFor(logging.DEBUG) and current_prices:
-            min_ts = min(current_prices)
-            max_ts = max(current_prices)
-            _LOGGER.debug(
-                "[%s] Download done, %d prices %s..%s UTC",
-                sensor_key,
-                len(current_prices),
-                min_ts.strftime("%Y-%m-%d %Hh"),
-                max_ts.strftime("%Y-%m-%d %Hh"),
-            )
-
-        # only report data when something was actually fetched this cycle,
-        # so failed refreshes don't refresh availability or last_update
-        return current_prices if downloaded else None
+        if not downloaded:
+            return None
+        return dict(sorted(prices.items()))
 
     @property
     def attribution(self) -> str:
@@ -611,14 +586,12 @@ class PVPCData:
             "sensor_id": sensor_key,
             "data_id": SENSOR_KEY_TO_DATAID.get(sensor_key, "composed"),
         }
-        utc_time = ensure_utc_time(utc_now.replace(minute=0, second=0, microsecond=0))
+        utc_time = ensure_utc_time(utc_now).replace(minute=0, second=0, microsecond=0)
         actual_time = utc_time.astimezone(self._local_timezone)
         current_prices = current_data.sensors.get(sensor_key, {})
-        if len(current_prices) > 25 and actual_time.hour < 20:
-            # there are 'today' and 'next day' prices, but 'today' has expired
-            max_age = (
-                utc_time.astimezone(REFERENCE_TZ).replace(hour=0).astimezone(UTC_TZ)
-            )
+        if utc_time in current_prices:
+            # Discard earlier local dates only after a usable refresh.
+            max_age = actual_time.replace(hour=0).astimezone(UTC_TZ)
             current_data.sensors[sensor_key] = {
                 key_ts: price
                 for key_ts, price in current_prices.items()

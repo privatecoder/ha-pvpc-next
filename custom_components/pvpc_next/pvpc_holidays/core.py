@@ -8,10 +8,10 @@ from dataclasses import dataclass
 from datetime import date, datetime
 import csv
 import io
+from http.client import HTTPException
 import logging
 from typing import Literal
 import unicodedata
-from urllib.error import URLError
 from urllib.request import Request, urlopen
 
 DEFAULT_CSV_URL = (
@@ -100,23 +100,22 @@ def download_holiday_csv(
 ) -> str:
     """Download the holiday CSV feed."""
     log = _log_or_default(logger)
-    resolved_url = _resolve_url(csv_url, year)
-    request = Request(
-        resolved_url,
-        headers={
-            "User-Agent": "spanish-pvpc-holidays/0.1",
-            "Accept": "text/csv,*/*;q=0.8",
-        },
-    )
-
-    log.debug("Downloading holiday CSV: %s", resolved_url)
+    log.debug("Downloading holiday CSV for year %d", year)
     try:
+        resolved_url = _resolve_url(csv_url, year)
+        request = Request(
+            resolved_url,
+            headers={
+                "User-Agent": "spanish-pvpc-holidays",
+                "Accept": "text/csv,*/*;q=0.8",
+            },
+        )
+
         with urlopen(request, timeout=timeout) as response:
             payload = response.read()
             charset = response.headers.get_content_charset()
-    except URLError as exc:
-        log.exception("CSV download failed.")
-        raise PVPCError("CSV download failed") from exc
+    except (OSError, HTTPException, ValueError, LookupError):
+        raise PVPCError("CSV download failed") from None
 
     content = _decode_payload(payload, charset)
     log.debug("CSV downloaded (%d characters)", len(content))
@@ -124,6 +123,9 @@ def download_holiday_csv(
 
 
 def _decode_payload(payload: bytes, header_charset: str | None) -> str:
+    if payload.startswith(b"\xef\xbb\xbf"):
+        payload = payload[3:]
+        header_charset = "utf-8"
     encodings: list[str] = []
     if header_charset:
         encodings.append(header_charset)
@@ -132,7 +134,7 @@ def _decode_payload(payload: bytes, header_charset: str | None) -> str:
     for encoding in encodings:
         try:
             return payload.decode(encoding)
-        except UnicodeDecodeError:
+        except (UnicodeError, LookupError):
             continue
 
     # Final fallback for robust error visibility
@@ -225,7 +227,7 @@ def fetch_python_holidays(
             "Install optional dependency 'holidays' first."
         ) from exc
 
-    calendar = holidays.country_holidays("ES", years=[year])
+    calendar = holidays.country_holidays("ES", years=[year], language="es")
     records: list[HolidayRecord] = []
     for holiday_day, source_description in sorted(calendar.items()):
         description = _canonicalize_holiday_name(str(source_description))
@@ -265,6 +267,8 @@ def load_holiday_records(  # pylint: disable=too-many-arguments
     if source == "csv":
         csv_text = download_holiday_csv(year, csv_url=csv_url, timeout=timeout, logger=log)
         records = parse_holiday_csv(csv_text, logger=log)
+        if not any(row.day.year == year and _national(row) for row in records):
+            raise PVPCError(f"No national CSV holidays found for year {year}")
     elif source == "python-holidays":
         records = fetch_python_holidays(year, logger=log)
     else:
@@ -349,6 +353,12 @@ async def async_warmup_source(
     )
 
 
+def _national(record: HolidayRecord) -> bool:
+    """Exclude regional and municipal rows in mixed calendar exports."""
+    kind = _normalize(record.holiday_type)
+    return not any(word in kind for word in ("local", "autonom", "regional", "provincial"))
+
+
 def select_pvpc_holidays(
     records: Iterable[HolidayRecord],
     *,
@@ -361,6 +371,8 @@ def select_pvpc_holidays(
     next_year = year + 1
 
     for record in sorted(records, key=lambda item: (item.day, item.description)):
+        if not _national(record):
+            continue
         if record.day.year != year:
             log.debug(
                 "EXCLUDE %s (%s): different year (%d instead of %d)",

@@ -38,3 +38,8 @@ htmlcov/
 # Environment files
 .env
 .env.*
+
+# Private workspace and project notes
+/local/
+/AGENTS.md
+/STATUS.md
